@@ -1,7 +1,8 @@
 #!/system/bin/sh
 MODDIR="${0%/*}"
 
-# Kembalikan thermal override & wifi override ke kondisi normal sebelum modul dihapus
+# Kembalikan thermal, wifi, gestur, & DND ke kondisi normal sebelum modul dihapus
+"$MODDIR/bin/bbctl" restore >/dev/null 2>&1
 cmd thermalservice reset >/dev/null 2>&1
 cmd wifi force-low-latency-mode disabled >/dev/null 2>&1
 cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1

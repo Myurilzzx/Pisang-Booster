@@ -13,8 +13,14 @@ if [ ! -f "$STATE_DIR/profiles.conf" ] && [ -f "$MODDIR/config/profiles.conf" ];
   cp -f "$MODDIR/config/profiles.conf" "$STATE_DIR/profiles.conf"
 fi
 
-# Pastikan pendinginan tidak nyangkut dari sesi sebelumnya
+# Pastikan pendinginan & override gestur/DND tidak nyangkut dari sesi sebelumnya
 echo "0" > "$STATE_DIR/cooling" 2>/dev/null
+if [ -f "$STATE_DIR/saved_back_left" ] || [ -f "$STATE_DIR/saved_back_right" ] || [ -f "$STATE_DIR/saved_policy_control" ]; then
+  "$MODDIR/bin/bbctl" set gesture 0 >/dev/null 2>&1
+fi
+if [ -f "$STATE_DIR/saved_zen_mode" ] || [ -f "$STATE_DIR/saved_heads_up" ]; then
+  "$MODDIR/bin/bbctl" set dnd 0 >/dev/null 2>&1
+fi
 
 # Terapkan mode default dari konfigurasi
 MODE_FILE="$STATE_DIR/mode"

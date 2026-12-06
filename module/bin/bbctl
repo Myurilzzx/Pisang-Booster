@@ -39,7 +39,6 @@ THERMAL_OFF_CMD=""
 
 log_msg() {
   printf '%s %s\n' "$(date '+%H:%M:%S' 2>/dev/null)" "$1" >> "$LOG_FILE"
-  # Batasi ukuran log agar tidak menumpuk
   if [ -f "$LOG_FILE" ] && [ "$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)" -gt 200 ]; then
     tail -n 100 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv -f "$LOG_FILE.tmp" "$LOG_FILE"
   fi
@@ -58,7 +57,37 @@ write_node() {
   return 1
 }
 
-# Pilih frekuensi tersedia terdekat <= target
+save_setting_once() {
+  ns="$1"
+  key="$2"
+  file="$3"
+  [ -f "$file" ] && return 0
+  cur="$(settings get "$ns" "$key" 2>/dev/null)"
+  printf '%s' "$cur" > "$file"
+}
+
+restore_setting() {
+  ns="$1"
+  key="$2"
+  file="$3"
+  fallback="$4"
+  if [ -f "$file" ]; then
+    saved="$(cat "$file" 2>/dev/null)"
+    rm -f "$file"
+    if [ -z "$saved" ] || [ "$saved" = "null" ]; then
+      if [ -n "$fallback" ]; then
+        settings put "$ns" "$key" "$fallback" >/dev/null 2>&1
+      else
+        settings delete "$ns" "$key" >/dev/null 2>&1
+      fi
+    else
+      settings put "$ns" "$key" "$saved" >/dev/null 2>&1
+    fi
+  elif [ -n "$fallback" ]; then
+    settings put "$ns" "$key" "$fallback" >/dev/null 2>&1
+  fi
+}
+
 pick_freq() {
   avail="$1"
   minf="$2"
@@ -122,7 +151,6 @@ apply_tuning() {
   big_pct="$3"
   gpu_pct="$4"
 
-  # Tentukan frekuensi max terendah sebagai batas deteksi cluster LITTLE vs BIG
   min_cluster_max=0
   for p in /sys/devices/system/cpu/cpufreq/policy*; do
     [ -d "$p" ] || continue
@@ -147,7 +175,6 @@ apply_tuning() {
       pct="$big_pct"
     fi
 
-    # Pasang governor hanya jika tersedia di kernel
     case " $agov " in
       *" $gov "*) write_node "$p/scaling_governor" "$gov" ;;
     esac
@@ -197,7 +224,6 @@ apply_mode() {
 }
 
 read_cpu_pct() {
-  # Hitung rata-rata frekuensi aktif terhadap max sebagai estimasi beban CPU
   total=0
   count=0
   for p in /sys/devices/system/cpu/cpufreq/policy*; do
@@ -251,7 +277,62 @@ read_temp_c() {
       return 0
     fi
   fi
-  printf '48'
+  printf '42'
+}
+
+read_fps() {
+  for p in \
+    /sys/class/drm/sde-crtc-0/measured_fps \
+    /sys/class/graphics/fb0/measured_fps \
+    /sys/devices/platform/13000000.mali/fps; do
+    if [ -r "$p" ]; then
+      v="$(awk '{for(i=1;i<=NF;i++) if($i+0>0){printf "%d", $i; exit}}' "$p" 2>/dev/null)"
+      if [ -n "$v" ] && [ "$v" -gt 0 ] && [ "$v" -le 240 ] 2>/dev/null; then
+        printf '%s' "$v"
+        return 0
+      fi
+    fi
+  done
+  printf '0'
+}
+
+read_foreground_pkg() {
+  line="$(dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:' | head -n 1)"
+  if [ -z "$line" ]; then
+    line="$(dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 1)"
+  fi
+  pkg="$(printf '%s' "$line" | sed -n 's/.* \([a-zA-Z0-9_.]*\)\/[^ ]*.*/\1/p')"
+  printf '%s' "$pkg"
+}
+
+apply_gesture_lock() {
+  val="$1"
+  if [ "$val" = "1" ]; then
+    save_setting_once secure back_gesture_inset_scale_left "$STATE_DIR/saved_back_left"
+    save_setting_once secure back_gesture_inset_scale_right "$STATE_DIR/saved_back_right"
+    save_setting_once global policy_control "$STATE_DIR/saved_policy_control"
+    settings put secure back_gesture_inset_scale_left 0 >/dev/null 2>&1
+    settings put secure back_gesture_inset_scale_right 0 >/dev/null 2>&1
+    settings put global policy_control "immersive.full=*" >/dev/null 2>&1
+  else
+    restore_setting secure back_gesture_inset_scale_left "$STATE_DIR/saved_back_left" ""
+    restore_setting secure back_gesture_inset_scale_right "$STATE_DIR/saved_back_right" ""
+    restore_setting global policy_control "$STATE_DIR/saved_policy_control" ""
+  fi
+}
+
+apply_dnd() {
+  val="$1"
+  if [ "$val" = "1" ]; then
+    save_setting_once global zen_mode "$STATE_DIR/saved_zen_mode"
+    save_setting_once global heads_up_notifications_enabled "$STATE_DIR/saved_heads_up"
+    cmd notification set_dnd priority >/dev/null 2>&1 || settings put global zen_mode 1 >/dev/null 2>&1
+    settings put global heads_up_notifications_enabled 0 >/dev/null 2>&1
+  else
+    cmd notification set_dnd off >/dev/null 2>&1
+    restore_setting global zen_mode "$STATE_DIR/saved_zen_mode" "0"
+    restore_setting global heads_up_notifications_enabled "$STATE_DIR/saved_heads_up" "1"
+  fi
 }
 
 set_adv() {
@@ -276,6 +357,12 @@ set_adv() {
         cmd wifi force-low-latency-mode disabled >/dev/null 2>&1
         cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1
       fi
+      ;;
+    dnd)
+      apply_dnd "$val"
+      ;;
+    gesture)
+      apply_gesture_lock "$val"
       ;;
   esac
   log_msg "set $key=$val"
@@ -317,9 +404,14 @@ case "$cmd_name" in
   stats)
     cur_mode="$(cat "$STATE_DIR/mode" 2>/dev/null)"
     cur_cool="$(cat "$STATE_DIR/cooling" 2>/dev/null)"
-    printf 'cpu=%s gpu=%s temp=%s mode=%s cooling=%s\n' \
-      "$(read_cpu_pct)" "$(read_gpu_pct)" "$(read_temp_c)" \
+    printf 'cpu=%s gpu=%s temp=%s fps=%s mode=%s cooling=%s\n' \
+      "$(read_cpu_pct)" "$(read_gpu_pct)" "$(read_temp_c)" "$(read_fps)" \
       "${cur_mode:-$DEFAULT_MODE}" "${cur_cool:-0}"
+    ;;
+
+  fg)
+    read_foreground_pkg
+    printf '\n'
     ;;
 
   status)
@@ -366,12 +458,22 @@ case "$cmd_name" in
     settings put global force_resizable_activities 1 >/dev/null 2>&1
     comp="$(cmd package resolve-activity --brief "$pkg" 2>/dev/null | tail -n 1)"
     if [ -n "$comp" ]; then
-      am start --windowingMode 5 -n "$comp" >/dev/null 2>&1 || monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+      am start --windowingMode 5 -f 0x10000000 -n "$comp" >/dev/null 2>&1 || am start -f 0x10000000 -n "$comp" >/dev/null 2>&1
+    else
+      monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
     fi
     ;;
 
+  restore)
+    apply_gesture_lock 0
+    apply_dnd 0
+    cmd thermalservice reset >/dev/null 2>&1
+    cmd wifi force-low-latency-mode disabled >/dev/null 2>&1
+    cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1
+    ;;
+
   *)
-    echo "Pemakaian: bbctl {profile|cool|clearram|stats|status|set|get|game|float}"
+    echo "Pemakaian: bbctl {profile|cool|clearram|stats|fg|status|set|get|game|float|restore}"
     exit 1
     ;;
 esac

@@ -26,28 +26,28 @@ object Prefs {
         sp(ctx).edit().putString("side", v).apply()
     }
 
-    fun getYPreset(ctx: Context): Int = sp(ctx).getInt("y_preset", 0)
+    fun getYPreset(ctx: Context): Int = sp(ctx).getInt("y_preset", 1)
     fun setYPreset(ctx: Context, v: Int) {
         sp(ctx).edit().putInt("y_preset", v).remove("handle_y_ratio").apply()
     }
 
     fun getHandleYRatio(ctx: Context): Float? {
         val s = sp(ctx)
-        return if (s.contains("handle_y_ratio")) s.getFloat("handle_y_ratio", 0.2f) else null
+        return if (s.contains("handle_y_ratio")) s.getFloat("handle_y_ratio", 0.4f) else null
     }
 
     fun setHandleYRatio(ctx: Context, ratio: Float) {
         sp(ctx).edit().putFloat("handle_y_ratio", ratio.coerceIn(0f, 1f)).apply()
     }
 
-    fun getAlpha(ctx: Context): Int = sp(ctx).getInt("alpha", 80).coerceIn(30, 100)
+    fun getAlpha(ctx: Context): Int = sp(ctx).getInt("alpha", 95).coerceIn(40, 100)
     fun setAlpha(ctx: Context, v: Int) {
-        sp(ctx).edit().putInt("alpha", v.coerceIn(30, 100)).apply()
+        sp(ctx).edit().putInt("alpha", v.coerceIn(40, 100)).apply()
     }
 
-    fun getSize(ctx: Context): Int = sp(ctx).getInt("size", 90).coerceIn(60, 100)
+    fun getSize(ctx: Context): Int = sp(ctx).getInt("size", 100).coerceIn(70, 120)
     fun setSize(ctx: Context, v: Int) {
-        sp(ctx).edit().putInt("size", v.coerceIn(60, 100)).apply()
+        sp(ctx).edit().putInt("size", v.coerceIn(70, 120)).apply()
     }
 
     fun getRadius(ctx: Context): Int = sp(ctx).getInt("radius", 16).coerceIn(0, 28)
@@ -118,10 +118,10 @@ object Prefs {
     fun resetSidebarDefaults(ctx: Context) {
         sp(ctx).edit()
             .putString("side", "kiri")
-            .putInt("y_preset", 0)
+            .putInt("y_preset", 1)
             .remove("handle_y_ratio")
-            .putInt("alpha", 80)
-            .putInt("size", 90)
+            .putInt("alpha", 95)
+            .putInt("size", 100)
             .putInt("radius", 16)
             .putInt("thermal_limit", 75)
             .putInt("accent", 0xFFF4C832.toInt())

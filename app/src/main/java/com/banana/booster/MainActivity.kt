@@ -1,11 +1,13 @@
 package com.banana.booster
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -13,16 +15,28 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.CheckBox
+import android.view.Window
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.banana.booster.core.Prefs
 import com.banana.booster.core.Root
+import com.banana.booster.ui.BananaLogoView
+import com.banana.booster.ui.ChevronView
+import com.banana.booster.ui.ModeIconView
+import com.banana.booster.ui.PhonePreviewView
 
 class MainActivity : Activity() {
 
@@ -31,10 +45,13 @@ class MainActivity : Activity() {
     private val subColor = 0xFF7A6A4C.toInt()
     private val cardColor = 0xFFFFFFFF.toInt()
     private val chipColor = 0xFFF3ECD6.toInt()
-    private val pillAltColor = 0xFFFFF0B8.toInt()
+    private val pillColor = 0xFFFFF1BF.toInt()
+    private val pillAltColor = 0xFFFFF5D6.toInt()
     private val greenColor = 0xFF3E9B4F.toInt()
+    private val greenDotColor = 0xFF4FB864.toInt()
     private val orangeColor = 0xFFD9822B.toInt()
     private val borderColor = 0xFFE3D9BC.toInt()
+    private val cardBorderColor = 0xFFECE4CC.toInt()
 
     private val swatches = listOf(
         "Pisang" to 0xFFF4C832.toInt(),
@@ -44,10 +61,13 @@ class MainActivity : Activity() {
         "Blueberry" to 0xFF7C93F0.toInt()
     )
 
+    private lateinit var scrollView: ScrollView
     private lateinit var rootLayout: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
     private var showingSidebarPage = false
     private var hasRoot = false
+    private var insetTop = 0
+    private var insetBottom = 0
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -63,16 +83,33 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        window.statusBarColor = bgColor
+        window.navigationBarColor = bgColor
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        } else {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        }
+
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bgColor)
-            setPadding(dp(16), dp(14), dp(16), dp(20))
         }
-        val scroll = ScrollView(this).apply {
+        applyContentPadding()
+
+        scrollView = ScrollView(this).apply {
             setBackgroundColor(bgColor)
             isVerticalScrollBarEnabled = false
+            clipToPadding = false
             addView(
                 rootLayout,
                 ViewGroup.LayoutParams(
@@ -81,7 +118,21 @@ class MainActivity : Activity() {
                 )
             )
         }
-        setContentView(scroll)
+
+        scrollView.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sb = insets.getInsets(WindowInsets.Type.systemBars())
+                insetTop = sb.top
+                insetBottom = sb.bottom
+            } else {
+                insetTop = insets.systemWindowInsetTop
+                insetBottom = insets.systemWindowInsetBottom
+            }
+            applyContentPadding()
+            v.onApplyWindowInsets(insets)
+        }
+
+        setContentView(scrollView)
 
         Root.checkRootAsync { ok ->
             hasRoot = ok
@@ -90,8 +141,21 @@ class MainActivity : Activity() {
         render()
     }
 
+    private fun applyContentPadding() {
+        rootLayout.setPadding(
+            dp(16),
+            insetTop + dp(12),
+            dp(16),
+            insetBottom + dp(20)
+        )
+    }
+
     override fun onResume() {
         super.onResume()
+        Root.checkRootAsync { ok ->
+            hasRoot = ok
+            handler.post { render() }
+        }
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         render()
@@ -110,6 +174,10 @@ class MainActivity : Activity() {
             cornerRadius = dp(radiusDp).toFloat()
             if (strokeDp > 0) setStroke(dp(strokeDp), strokeColor)
         }
+    }
+
+    private fun cardBg(bg: Int = cardColor, radiusDp: Int = 20, strokeColor: Int = cardBorderColor, strokeDp: Int = 1): GradientDrawable {
+        return rounded(bg, radiusDp, strokeColor, strokeDp)
     }
 
     private fun notifyPrefsChanged() {
@@ -165,85 +233,242 @@ class MainActivity : Activity() {
         render()
     }
 
-    private fun openGamesDialog() {
+    private data class PickerEntry(
+        val id: String,
+        val label: String,
+        val sub: String,
+        val icon: Drawable?,
+        val builtInIcon: String?
+    )
+
+    private fun loadInstalledLauncherApps(): List<PickerEntry> {
         val pm = packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(intent, 0)
-            .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
-            .distinctBy { it.first }
-            .filter { it.first != packageName }
-            .sortedBy { it.second.lowercase() }
+        return pm.queryIntentActivities(intent, 0)
+            .distinctBy { it.activityInfo.packageName }
+            .filter { it.activityInfo.packageName != packageName }
+            .map { ri ->
+                val pkg = ri.activityInfo.packageName
+                val label = try { ri.loadLabel(pm).toString() } catch (_: Throwable) { pkg }
+                val icon = try { ri.loadIcon(pm) } catch (_: Throwable) { null }
+                PickerEntry(pkg, label, pkg, icon, null)
+            }
+            .sortedBy { it.label.lowercase() }
+    }
 
-        val selected = Prefs.getGames(this).toMutableSet()
-        val list = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+    private fun openGamesDialog() {
+        showAppPickerDialog(
+            title = "Daftar Game",
+            entries = loadInstalledLauncherApps(),
+            initialSelected = Prefs.getGames(this).toList(),
+            multiNote = "Game yang dipilih akan memicu mode turbo & sidebar otomatis"
+        ) { chosen ->
+            Prefs.setGames(this, chosen.toSet())
+            notifyPrefsChanged()
+            render()
         }
-        apps.forEach { (pkg, label) ->
-            val cb = CheckBox(this).apply {
-                text = label
-                isChecked = selected.contains(pkg)
-                setTextColor(textColor)
-                setOnCheckedChangeListener { _, checked ->
-                    if (checked) selected.add(pkg) else selected.remove(pkg)
-                }
-            }
-            list.addView(cb)
-        }
-        val scroll = ScrollView(this).apply { addView(list) }
-        AlertDialog.Builder(this)
-            .setTitle("Daftar Game (${selected.size})")
-            .setView(scroll)
-            .setNegativeButton("Batal", null)
-            .setPositiveButton("Simpan") { _, _ ->
-                Prefs.setGames(this, selected)
-                notifyPrefsChanged()
-                render()
-            }
-            .show()
     }
 
     private fun openFloatAppsDialog() {
         val builtIn = listOf(
-            "mini:notes" to "Catatan (Melayang)",
-            "mini:calc" to "Kalkulator (Melayang)"
+            PickerEntry("mini:notes", "Catatan (Melayang)", "Catatan cepat di atas game", null, "notes"),
+            PickerEntry("mini:calc", "Kalkulator (Melayang)", "Kalkulator ringan di atas game", null, "calc")
         )
-        val pm = packageManager
-        val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != packageName }
-            .map { it.packageName to pm.getApplicationLabel(it).toString() }
-            .sortedBy { it.second.lowercase() }
-            .take(30)
+        showAppPickerDialog(
+            title = "App Mengambang",
+            entries = builtIn + loadInstalledLauncherApps(),
+            initialSelected = Prefs.getFloatApps(this),
+            multiNote = "Aplikasi yang muncul di tab Aplikasi sidebar"
+        ) { chosen ->
+            Prefs.setFloatApps(this, chosen)
+            notifyPrefsChanged()
+            render()
+        }
+    }
 
-        val pool = builtIn + installed
-        val selected = Prefs.getFloatApps(this).toMutableList()
-        val list = LinearLayout(this).apply {
+    private fun showAppPickerDialog(
+        title: String,
+        entries: List<PickerEntry>,
+        initialSelected: List<String>,
+        multiNote: String,
+        onSave: (List<String>) -> Unit
+    ) {
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val acc = Prefs.getAccent(this)
+        val selected = initialSelected.toMutableList()
+        var query = ""
+
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = rounded(bgColor, 24, borderColor, 1)
+            setPadding(dp(16), dp(16), dp(16), dp(14))
         }
-        pool.forEach { (id, label) ->
-            val cb = CheckBox(this).apply {
-                text = label
-                isChecked = selected.contains(id)
-                setTextColor(textColor)
-                setOnCheckedChangeListener { _, checked ->
-                    if (checked && !selected.contains(id)) selected.add(id)
-                    else if (!checked) selected.remove(id)
+
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(4))
+        }
+        val titleTv = TextView(this).apply {
+            text = "$title (${selected.size})"
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textColor)
+        }
+        titleRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(titleRow)
+
+        box.addView(TextView(this).apply {
+            text = multiNote
+            textSize = 11.5f
+            setTextColor(subColor)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val searchInput = EditText(this).apply {
+            hint = "Cari aplikasi..."
+            textSize = 13f
+            setTextColor(textColor)
+            setHintTextColor(subColor)
+            singleLine = true
+            background = cardBg(cardColor, 12, cardBorderColor, 1)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        box.addView(searchInput, lpMatchWrap(bottom = 10))
+
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(listCol)
+        }
+
+        fun rebuildList() {
+            listCol.removeAllViews()
+            titleTv.text = "$title (${selected.size})"
+            val filtered = if (query.isBlank()) entries else {
+                val q = query.trim().lowercase()
+                entries.filter { it.label.lowercase().contains(q) || it.sub.lowercase().contains(q) }
+            }
+            filtered.forEach { entry ->
+                val on = selected.contains(entry.id)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = cardBg(
+                        bg = if (on) pillAltColor else cardColor,
+                        radiusDp = 14,
+                        strokeColor = if (on) acc else cardBorderColor,
+                        strokeDp = if (on) 2 else 1
+                    )
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    setOnClickListener {
+                        if (selected.contains(entry.id)) selected.remove(entry.id)
+                        else selected.add(entry.id)
+                        rebuildList()
+                    }
                 }
+
+                if (entry.icon != null) {
+                    row.addView(ImageView(this).apply {
+                        setImageDrawable(entry.icon)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(10) })
+                } else {
+                    val badge = FrameLayout(this).apply {
+                        background = rounded(if (on) acc else chipColor, 9)
+                        addView(
+                            ModeIconView(this@MainActivity, entry.builtInIcon ?: "apps", textColor),
+                            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+                        )
+                    }
+                    row.addView(badge, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(10) })
+                }
+
+                val textCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(TextView(context).apply {
+                        text = entry.label
+                        textSize = 13f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(textColor)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    addView(TextView(context).apply {
+                        text = entry.sub
+                        textSize = 10.5f
+                        setTextColor(subColor)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
+                row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                val checkBox = FrameLayout(this).apply {
+                    background = rounded(if (on) acc else chipColor, 7)
+                    if (on) {
+                        addView(
+                            ChevronView(this@MainActivity, "check", textColor),
+                            FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER)
+                        )
+                    }
+                }
+                row.addView(checkBox, LinearLayout.LayoutParams(dp(22), dp(22)).apply { leftMargin = dp(8) })
+
+                listCol.addView(row, lpMatchWrap(bottom = 6))
             }
-            list.addView(cb)
         }
-        val scroll = ScrollView(this).apply { addView(list) }
-        AlertDialog.Builder(this)
-            .setTitle("App Mengambang")
-            .setView(scroll)
-            .setNegativeButton("Batal", null)
-            .setPositiveButton("Simpan") { _, _ ->
-                Prefs.setFloatApps(this, selected)
-                notifyPrefsChanged()
-                render()
+
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                query = s?.toString() ?: ""
+                rebuildList()
             }
-            .show()
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        rebuildList()
+        val maxListH = (resources.displayMetrics.heightPixels * 0.48f).toInt()
+        box.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxListH))
+
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(12), 0, 0)
+        }
+        actions.addView(TextView(this).apply {
+            text = "Batal"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(subColor)
+            background = rounded(chipColor, 12)
+            setPadding(dp(16), dp(9), dp(16), dp(9))
+            setOnClickListener { dlg.dismiss() }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            rightMargin = dp(8)
+        })
+        actions.addView(TextView(this).apply {
+            text = "Simpan"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textColor)
+            background = rounded(acc, 12)
+            setPadding(dp(18), dp(9), dp(18), dp(9))
+            setOnClickListener {
+                onSave(selected)
+                dlg.dismiss()
+            }
+        })
+        box.addView(actions)
+
+        dlg.setContentView(box)
+        val w = (resources.displayMetrics.widthPixels * 0.90f).toInt().coerceAtMost(dp(360))
+        dlg.window?.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+        dlg.show()
     }
 
     private fun render() {
@@ -259,17 +484,25 @@ class MainActivity : Activity() {
         }
 
         if (showingSidebarPage) {
-            val backBtn = TextView(this).apply {
-                text = "← Kembali"
-                textSize = 13f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(textColor)
-                background = rounded(cardColor, 12)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
+            val backBtn = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = cardBg(cardColor, 12, cardBorderColor, 1)
+                elevation = dp(1).toFloat()
+                setPadding(dp(8), dp(7), dp(12), dp(7))
                 setOnClickListener {
                     showingSidebarPage = false
                     render()
                 }
+                addView(ChevronView(context, "left", textColor), LinearLayout.LayoutParams(dp(16), dp(16)).apply {
+                    rightMargin = dp(4)
+                })
+                addView(TextView(context).apply {
+                    text = "Kembali"
+                    textSize = 13f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(textColor)
+                })
             }
             val title = TextView(this).apply {
                 text = "ATUR SIDEBAR"
@@ -281,23 +514,38 @@ class MainActivity : Activity() {
             header.addView(backBtn)
             header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         } else {
+            val logoBadge = FrameLayout(this).apply {
+                background = rounded(pillColor, 18)
+                addView(BananaLogoView(context), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            }
             val title = TextView(this).apply {
                 text = "BANANA BOOSTER"
                 textSize = 16f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(textColor)
+                letterSpacing = 0.04f
+                setPadding(dp(10), 0, 0, 0)
             }
+            header.addView(logoBadge, LinearLayout.LayoutParams(dp(36), dp(36)))
             header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
 
-        val statusPill = TextView(this).apply {
-            text = if (svcOn) "● ON" else "● OFF"
-            textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(if (svcOn) greenColor else subColor)
-            background = rounded(if (svcOn) cardColor else chipColor, 20)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+        val statusPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(if (svcOn) cardColor else chipColor, 20, cardBorderColor, 1)
+            elevation = dp(1).toFloat()
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             setOnClickListener { toggleService() }
+            addView(View(context).apply {
+                background = rounded(if (svcOn) greenDotColor else subColor, 4)
+            }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(6) })
+            addView(TextView(context).apply {
+                text = if (svcOn) "ON" else "OFF"
+                textSize = 12f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(if (svcOn) textColor else subColor)
+            })
         }
         header.addView(statusPill)
         rootLayout.addView(header)
@@ -314,7 +562,7 @@ class MainActivity : Activity() {
         }
         statusRow.addView(
             statCard("Status Layanan", if (svcOn) "AKTIF" else "MATI", if (svcOn) textColor else subColor),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(10) }
         )
         val modeTitle = when (Prefs.getMode(this)) {
             "hemat" -> "Hemat Daya"
@@ -327,17 +575,6 @@ class MainActivity : Activity() {
         )
         rootLayout.addView(statusRow)
 
-        if (!hasRoot) {
-            val rootHint = TextView(this).apply {
-                text = "Akses root belum aktif — aktifkan Superuser di KernelSU Manager"
-                textSize = 11.5f
-                setTextColor(orangeColor)
-                gravity = Gravity.CENTER
-                setPadding(0, 0, 0, dp(8))
-            }
-            rootLayout.addView(rootHint)
-        }
-
         // Start/Stop button
         val startBtn = TextView(this).apply {
             text = if (svcOn) "MATIKAN SIDEBAR" else "NYALAKAN SIDEBAR"
@@ -345,11 +582,27 @@ class MainActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(textColor)
             gravity = Gravity.CENTER
-            background = rounded(if (svcOn) chipColor else acc, 18)
+            background = cardBg(if (svcOn) chipColor else acc, 18, if (svcOn) cardBorderColor else acc, 1)
+            elevation = dp(2).toFloat()
             setPadding(dp(14), dp(13), dp(14), dp(13))
             setOnClickListener { toggleService() }
         }
-        rootLayout.addView(startBtn, lpMatchWrap(bottom = 12))
+        rootLayout.addView(startBtn, lpMatchWrap(bottom = 10))
+
+        // Hint / Root notice
+        val hintText = TextView(this).apply {
+            text = if (!hasRoot) {
+                "Akses root belum aktif — aktifkan Superuser di KernelSU Manager"
+            } else {
+                "Pilih mode performa di bawah"
+            }
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(if (!hasRoot) orangeColor else subColor)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(10))
+        }
+        rootLayout.addView(hintText)
 
         // Modes
         val curMode = Prefs.getMode(this)
@@ -361,13 +614,16 @@ class MainActivity : Activity() {
             val on = curMode == id
             rootLayout.addView(
                 actionCard(
+                    iconId = id,
+                    iconColor = if (on) textColor else subColor,
                     title = title,
                     desc = desc,
                     bg = if (on) pillAltColor else cardColor,
-                    strokeColor = if (on) acc else 0,
-                    badgeText = if (on) "✓" else "›",
-                    badgeBg = 0,
-                    badgeFg = if (on) textColor else subColor
+                    strokeColor = if (on) acc else cardBorderColor,
+                    strokeDp = if (on) 2 else 1,
+                    rightBadge = null,
+                    chevronDir = if (on) "check" else "right",
+                    chevronColor = if (on) textColor else subColor
                 ) { selectMode(id) },
                 lpMatchWrap(bottom = 8)
             )
@@ -383,13 +639,16 @@ class MainActivity : Activity() {
         }
         rootLayout.addView(
             actionCard(
+                iconId = "dingin",
+                iconColor = if (coolOn) greenColor else subColor,
                 title = "Pendinginan",
                 desc = coolDesc,
                 bg = if (coolOn) pillAltColor else cardColor,
-                strokeColor = if (coolOn) greenColor else 0,
-                badgeText = if (coolOn) "MATIKAN" else "›",
-                badgeBg = if (coolOn) greenColor else 0,
-                badgeFg = if (coolOn) 0xFFFFFFFF.toInt() else subColor
+                strokeColor = if (coolOn) greenColor else cardBorderColor,
+                strokeDp = if (coolOn) 2 else 1,
+                rightBadge = if (coolOn) "MATIKAN" else null,
+                chevronDir = "right",
+                chevronColor = subColor
             ) { toggleCooling() },
             lpMatchWrap(bottom = 8)
         )
@@ -397,13 +656,16 @@ class MainActivity : Activity() {
         // Bersihkan RAM
         rootLayout.addView(
             actionCard(
+                iconId = "reset",
+                iconColor = subColor,
                 title = "Bersihkan RAM",
                 desc = "Tutup app latar biar nggak nge-lag",
                 bg = cardColor,
-                strokeColor = 0,
-                badgeText = "›",
-                badgeBg = 0,
-                badgeFg = subColor
+                strokeColor = cardBorderColor,
+                strokeDp = 1,
+                rightBadge = null,
+                chevronDir = "right",
+                chevronColor = subColor
             ) {
                 Root.bbctl("clearram")
                 Toast.makeText(this, "RAM dibersihkan", Toast.LENGTH_SHORT).show()
@@ -413,20 +675,49 @@ class MainActivity : Activity() {
 
         // Menu entries
         rootLayout.addView(
-            actionCard("Daftar Game (${Prefs.getGames(this).size})", "Game yang otomatis memunculkan sidebar", cardColor, 0, "›", 0, subColor) {
-                openGamesDialog()
-            },
+            actionCard(
+                iconId = "games",
+                iconColor = subColor,
+                title = "Daftar Game (${Prefs.getGames(this).size})",
+                desc = "Game yang otomatis memunculkan sidebar",
+                bg = cardColor,
+                strokeColor = cardBorderColor,
+                strokeDp = 1,
+                rightBadge = null,
+                chevronDir = "right",
+                chevronColor = subColor
+            ) { openGamesDialog() },
             lpMatchWrap(bottom = 8)
         )
         rootLayout.addView(
-            actionCard("App Mengambang (${Prefs.getFloatApps(this).size})", "Pilih app untuk dibuka lewat tab Aplikasi", cardColor, 0, "›", 0, subColor) {
-                openFloatAppsDialog()
-            },
+            actionCard(
+                iconId = "apps",
+                iconColor = subColor,
+                title = "App Mengambang (${Prefs.getFloatApps(this).size})",
+                desc = "Pilih app untuk dibuka lewat tab Aplikasi",
+                bg = cardColor,
+                strokeColor = cardBorderColor,
+                strokeDp = 1,
+                rightBadge = null,
+                chevronDir = "right",
+                chevronColor = subColor
+            ) { openFloatAppsDialog() },
             lpMatchWrap(bottom = 8)
         )
         val sideSummary = "${if (Prefs.getSide(this) == "kiri") "Kiri" else "Kanan"} · ${Prefs.getAlpha(this)}% · Ukuran ${Prefs.getSize(this)}%"
         rootLayout.addView(
-            actionCard("Atur Sidebar", sideSummary, cardColor, 0, "›", 0, subColor) {
+            actionCard(
+                iconId = "side",
+                iconColor = subColor,
+                title = "Atur Sidebar",
+                desc = sideSummary,
+                bg = cardColor,
+                strokeColor = cardBorderColor,
+                strokeDp = 1,
+                rightBadge = null,
+                chevronDir = "right",
+                chevronColor = subColor
+            ) {
                 showingSidebarPage = true
                 render()
             },
@@ -438,17 +729,41 @@ class MainActivity : Activity() {
         val side = Prefs.getSide(this)
         val yPreset = Prefs.getYPreset(this)
         val ratio = Prefs.getHandleYRatio(this)
+        val alpha = Prefs.getAlpha(this)
+        val size = Prefs.getSize(this)
+        val radius = Prefs.getRadius(this)
+        val yLabel = if (ratio != null) "Kustom (${(ratio * 100).toInt()}%)" else listOf("Atas", "Tengah", "Bawah")[yPreset.coerceIn(0, 2)]
 
-        // Preview card
-        val pvText = TextView(this).apply {
-            val yLabel = if (ratio != null) "Kustom (${(ratio * 100).toInt()}%)" else listOf("Atas", "Tengah", "Bawah")[yPreset.coerceIn(0, 2)]
-            text = "PRATINJAU\n${if (side == "kiri") "Kiri" else "Kanan"} · $yLabel · ${Prefs.getAlpha(this@MainActivity)}% · Ukuran ${Prefs.getSize(this@MainActivity)}%"
-            textSize = 12.5f
-            setTextColor(subColor)
-            background = rounded(cardColor, 18)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+        // Phone Preview Card (matching AppMenu.tsx)
+        val pvCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(cardColor, 20, cardBorderColor, 1)
+            elevation = dp(1).toFloat()
+            setPadding(dp(14), dp(14), dp(14), dp(14))
         }
-        rootLayout.addView(pvText, lpMatchWrap(bottom = 10))
+        pvCard.addView(
+            PhonePreviewView(this, side, yPreset, ratio, alpha, size, radius, acc),
+            LinearLayout.LayoutParams(dp(72), dp(152)).apply { rightMargin = dp(16) }
+        )
+        val pvInfo = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(context).apply {
+                text = "PRATINJAU"
+                textSize = 12f
+                letterSpacing = 0.08f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+                setPadding(0, 0, 0, dp(4))
+            })
+            addView(TextView(context).apply {
+                text = "${if (side == "kiri") "Kiri" else "Kanan"} · $yLabel · $alpha% · Ukuran $size%"
+                textSize = 12.5f
+                setTextColor(subColor)
+            })
+        }
+        pvCard.addView(pvInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        rootLayout.addView(pvCard, lpMatchWrap(bottom = 10))
 
         // Posisi
         rootLayout.addView(
@@ -473,33 +788,33 @@ class MainActivity : Activity() {
 
         // Steppers
         rootLayout.addView(
-            stepperRow("Transparan", "${Prefs.getAlpha(this)}%", {
-                Prefs.setAlpha(this, Prefs.getAlpha(this) - 10)
+            stepperRow("Transparan", "$alpha%", {
+                Prefs.setAlpha(this, alpha - 10)
                 notifyPrefsChanged(); render()
             }, {
-                Prefs.setAlpha(this, Prefs.getAlpha(this) + 10)
+                Prefs.setAlpha(this, alpha + 10)
                 notifyPrefsChanged(); render()
             }),
             lpMatchWrap(bottom = 8)
         )
 
         rootLayout.addView(
-            stepperRow("Ukuran", "${Prefs.getSize(this)}%", {
-                Prefs.setSize(this, Prefs.getSize(this) - 10)
+            stepperRow("Ukuran", "$size%", {
+                Prefs.setSize(this, size - 10)
                 notifyPrefsChanged(); render()
             }, {
-                Prefs.setSize(this, Prefs.getSize(this) + 10)
+                Prefs.setSize(this, size + 10)
                 notifyPrefsChanged(); render()
             }),
             lpMatchWrap(bottom = 8)
         )
 
         rootLayout.addView(
-            stepperRow("Sudut", "${Prefs.getRadius(this)}dp", {
-                Prefs.setRadius(this, Prefs.getRadius(this) - 4)
+            stepperRow("Sudut", "${radius}dp", {
+                Prefs.setRadius(this, radius - 4)
                 notifyPrefsChanged(); render()
             }, {
-                Prefs.setRadius(this, Prefs.getRadius(this) + 4)
+                Prefs.setRadius(this, radius + 4)
                 notifyPrefsChanged(); render()
             }),
             lpMatchWrap(bottom = 8)
@@ -520,8 +835,8 @@ class MainActivity : Activity() {
         val swRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(cardColor, 18)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = cardBg(cardColor, 18, cardBorderColor, 1)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
         }
         swRow.addView(TextView(this).apply {
             text = "Warna Aksen"
@@ -530,17 +845,55 @@ class MainActivity : Activity() {
             setTextColor(textColor)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         swatches.forEach { (_, c) ->
-            val v = View(this).apply {
-                background = rounded(c, 16, if (c == acc) textColor else 0, if (c == acc) 2 else 0)
+            val selected = c == acc
+            val outer = FrameLayout(this).apply {
+                background = if (selected) rounded(bgColor, 15, textColor, 2) else null
+                setPadding(dp(3), dp(3), dp(3), dp(3))
                 setOnClickListener {
                     Prefs.setAccent(this@MainActivity, c)
                     notifyPrefsChanged()
                     render()
                 }
+                addView(View(context).apply {
+                    background = rounded(c, 13)
+                }, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
             }
-            swRow.addView(v, LinearLayout.LayoutParams(dp(26), dp(26)).apply { leftMargin = dp(6) })
+            swRow.addView(outer, LinearLayout.LayoutParams(dp(30), dp(30)).apply { leftMargin = dp(4) })
         }
         rootLayout.addView(swRow, lpMatchWrap(bottom = 8))
+
+        // Tab visibility toggles
+        val tabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(cardColor, 18, cardBorderColor, 1)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        tabsRow.addView(TextView(this).apply {
+            text = "Tab"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textColor)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        listOf("booster" to "BOOST", "music" to "MUSIK", "adv" to "ADV", "apps" to "APP").forEach { (tabId, label) ->
+            val on = Prefs.isTabVisible(this, tabId)
+            tabsRow.addView(TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(if (on) textColor else subColor)
+                background = rounded(if (on) acc else chipColor, 10)
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                setOnClickListener {
+                    Prefs.setTabVisible(this@MainActivity, tabId, !on)
+                    notifyPrefsChanged()
+                    render()
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(4)
+            })
+        }
+        rootLayout.addView(tabsRow, lpMatchWrap(bottom = 8))
 
         // Switches
         rootLayout.addView(
@@ -565,7 +918,7 @@ class MainActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(orangeColor)
             gravity = Gravity.CENTER
-            background = rounded(0x00000000, 18, borderColor, 1)
+            background = rounded(0x00000000, 18, borderColor, 2)
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener {
                 Prefs.resetSidebarDefaults(this@MainActivity)
@@ -579,7 +932,8 @@ class MainActivity : Activity() {
     private fun statCard(label: String, value: String, valueColor: Int): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(cardColor, 18)
+            background = cardBg(cardColor, 20, cardBorderColor, 1)
+            elevation = dp(1).toFloat()
             setPadding(dp(14), dp(12), dp(14), dp(12))
             addView(TextView(context).apply {
                 text = label
@@ -596,21 +950,30 @@ class MainActivity : Activity() {
     }
 
     private fun actionCard(
+        iconId: String,
+        iconColor: Int,
         title: String,
         desc: String,
         bg: Int,
         strokeColor: Int,
-        badgeText: String,
-        badgeBg: Int,
-        badgeFg: Int,
+        strokeDp: Int,
+        rightBadge: String?,
+        chevronDir: String,
+        chevronColor: Int,
         onClick: () -> Unit
     ): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(bg, 18, strokeColor, if (strokeColor != 0) 2 else 0)
+            background = cardBg(bg, 20, strokeColor, strokeDp)
+            elevation = dp(1).toFloat()
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener { onClick() }
+
+            addView(
+                ModeIconView(context, iconId, iconColor),
+                LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(14) }
+            )
 
             val col = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -628,18 +991,21 @@ class MainActivity : Activity() {
             }
             addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-            addView(TextView(context).apply {
-                text = badgeText
-                textSize = if (badgeBg != 0) 10.5f else 18f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(badgeFg)
-                if (badgeBg != 0) {
-                    background = rounded(badgeBg, 20)
+            if (rightBadge != null) {
+                addView(TextView(context).apply {
+                    text = rightBadge
+                    textSize = 10.5f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(0xFFFFFFFF.toInt())
+                    background = rounded(greenColor, 20)
                     setPadding(dp(8), dp(4), dp(8), dp(4))
-                } else {
-                    setPadding(dp(6), 0, 0, 0)
-                }
-            })
+                })
+            } else {
+                addView(
+                    ChevronView(context, chevronDir, chevronColor),
+                    LinearLayout.LayoutParams(dp(20), dp(20)).apply { leftMargin = dp(6) }
+                )
+            }
         }
     }
 
@@ -653,7 +1019,7 @@ class MainActivity : Activity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(cardColor, 18)
+            background = cardBg(cardColor, 18, cardBorderColor, 1)
             setPadding(dp(12), dp(9), dp(12), dp(9))
             addView(TextView(context).apply {
                 text = label
@@ -682,7 +1048,7 @@ class MainActivity : Activity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(cardColor, 18)
+            background = cardBg(cardColor, 18, cardBorderColor, 1)
             setPadding(dp(12), dp(9), dp(12), dp(9))
             addView(TextView(context).apply {
                 text = label
@@ -700,7 +1066,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 background = rounded(btnBg, 10)
                 setOnClickListener { onDec() }
-            }, LinearLayout.LayoutParams(dp(30), dp(30)))
+            }, LinearLayout.LayoutParams(dp(32), dp(32)))
 
             addView(TextView(context).apply {
                 text = value
@@ -708,7 +1074,7 @@ class MainActivity : Activity() {
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(textColor)
                 gravity = Gravity.CENTER
-            }, LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.WRAP_CONTENT))
+            }, LinearLayout.LayoutParams(dp(50), ViewGroup.LayoutParams.WRAP_CONTENT))
 
             addView(TextView(context).apply {
                 text = "+"
@@ -718,7 +1084,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 background = rounded(btnBg, 10)
                 setOnClickListener { onInc() }
-            }, LinearLayout.LayoutParams(dp(30), dp(30)))
+            }, LinearLayout.LayoutParams(dp(32), dp(32)))
         }
     }
 
@@ -726,8 +1092,8 @@ class MainActivity : Activity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(cardColor, 18)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = cardBg(cardColor, 18, cardBorderColor, 1)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
             setOnClickListener { onToggle() }
             addView(TextView(context).apply {
                 text = label
@@ -735,14 +1101,17 @@ class MainActivity : Activity() {
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(textColor)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(TextView(context).apply {
-                text = if (checked) "ON" else "OFF"
-                textSize = 11.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (checked) textColor else subColor)
-                background = rounded(if (checked) acc else chipColor, 14)
-                setPadding(dp(10), dp(4), dp(10), dp(4))
-            })
+
+            val track = FrameLayout(context).apply {
+                background = rounded(if (checked) acc else borderColor, 12)
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                val thumb = View(context).apply {
+                    background = rounded(0xFFFFFFFF.toInt(), 9)
+                    elevation = dp(1).toFloat()
+                }
+                addView(thumb, FrameLayout.LayoutParams(dp(18), dp(18), if (checked) Gravity.END else Gravity.START))
+            }
+            addView(track, LinearLayout.LayoutParams(dp(40), dp(24)))
         }
     }
 

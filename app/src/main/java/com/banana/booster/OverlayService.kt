@@ -13,7 +13,11 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.hardware.display.DisplayManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -23,6 +27,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.text.TextUtils
+import android.view.Choreographer
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -32,14 +38,28 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import com.banana.booster.core.Prefs
 import com.banana.booster.core.Root
+import com.banana.booster.ui.BananaLogoView
+import com.banana.booster.ui.ChevronView
+import com.banana.booster.ui.MediaActionIconView
+import com.banana.booster.ui.ModeIconView
+import com.banana.booster.ui.SparklineView
+import com.banana.booster.ui.TabIconView
+import com.banana.booster.ui.VinylDiscView
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class OverlayService : Service() {
 
@@ -48,13 +68,26 @@ class OverlayService : Service() {
     private val subColor = 0xFF7A6A4C.toInt()
     private val cardColor = 0xFFFFFFFF.toInt()
     private val chipColor = 0xFFF3ECD6.toInt()
+    private val pillBgColor = 0xFFFFF1BF.toInt()
     private val greenColor = 0xFF3E9B4F.toInt()
+    private val greenDotColor = 0xFF4FB864.toInt()
     private val orangeColor = 0xFFD9822B.toInt()
     private val redColor = 0xFFD9534F.toInt()
     private val trackOffColor = 0xFFEFE7CE.toInt()
+    private val borderColor = 0xFFE3D9BC.toInt()
+    private val cardBorderColor = 0xFFECE4CC.toInt()
+
+    private val swatches = listOf(
+        0xFFF4C832.toInt(),
+        0xFF7DBE6A.toInt(),
+        0xFFF2A33A.toInt(),
+        0xFFEC7C9B.toInt(),
+        0xFF7C93F0.toInt()
+    )
 
     private lateinit var wm: WindowManager
     private val handler = Handler(Looper.getMainLooper())
+    private val netExec = Executors.newSingleThreadExecutor()
 
     private var handleView: LinearLayout? = null
     private var handleLp: WindowManager.LayoutParams? = null
@@ -64,16 +97,58 @@ class OverlayService : Service() {
     private var pillLp: WindowManager.LayoutParams? = null
 
     private var notesWin: LinearLayout? = null
+    private var notesLp: WindowManager.LayoutParams? = null
     private var calcWin: LinearLayout? = null
+    private var calcLp: WindowManager.LayoutParams? = null
 
     private var panelOpen = false
     private var activeTab = "booster"
+    private var editAppsMode = false
+    private var addingAppsMode = false
+
+    private var hasRootCached = false
+    private var inGame = false
+    private var lastFgPkg = ""
+    private var tickCount = 0
+
+    private var musicSeekBar: SeekBar? = null
+    private var musicPosTv: TextView? = null
+    private var musicTrackKey = ""
+    private var musicPlayingState = false
+    private var musicSeeking = false
 
     private var statFps = 60
     private var statCpu = 32
-    private var statGpu = 45
-    private var statTemp = 48
-    private var statPing = 18
+    private var statGpu = 40
+    private var statTemp = 42
+    private var statPing = 24
+    private val fpsHistory = ArrayList<Int>().apply {
+        repeat(20) { add(60) }
+    }
+
+    private var measuredDisplayFps = 60
+    private var frameCounter = 0
+    private var lastFrameWindowNs = 0L
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (lastFrameWindowNs == 0L) {
+                lastFrameWindowNs = frameTimeNanos
+            } else {
+                frameCounter++
+                val elapsed = frameTimeNanos - lastFrameWindowNs
+                if (elapsed >= 1_000_000_000L) {
+                    val fps = ((frameCounter * 1_000_000_000.0) / elapsed).roundToInt().coerceIn(20, 144)
+                    measuredDisplayFps = fps
+                    frameCounter = 0
+                    lastFrameWindowNs = frameTimeNanos
+                }
+            }
+            if (panelOpen) {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+    }
 
     private var prefsRegistered = false
     private val prefsReceiver = object : BroadcastReceiver() {
@@ -84,7 +159,10 @@ class OverlayService : Service() {
 
     private val statsTicker = object : Runnable {
         override fun run() {
+            tickCount++
             pollStatsAndRefresh()
+            if (tickCount % 3 == 1) pollPingAsync()
+            if (tickCount % 2 == 0) pollForegroundApp()
             handler.postDelayed(this, 1000L)
         }
     }
@@ -105,6 +183,8 @@ class OverlayService : Service() {
         }
         prefsRegistered = true
 
+        Root.checkRootAsync { ok -> hasRootCached = ok }
+
         createEdgeHandle()
         createPill()
         handler.post(statsTicker)
@@ -118,6 +198,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacks(statsTicker)
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
         if (prefsRegistered) {
             try {
                 unregisterReceiver(prefsReceiver)
@@ -148,7 +229,7 @@ class OverlayService : Service() {
         val notif = Notification.Builder(this, channelId)
             .setContentTitle("Banana Booster aktif")
             .setContentText("Ketuk untuk buka setelan")
-            .setSmallIcon(R.drawable.ic_launcher_banana)
+            .setSmallIcon(R.drawable.ic_stat_banana)
             .setContentIntent(pi)
             .setOngoing(true)
             .build()
@@ -160,8 +241,8 @@ class OverlayService : Service() {
         }
     }
 
-    private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun dp(v: Float): Int = (v * resources.displayMetrics.density).roundToInt()
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
     private fun rounded(color: Int, radiusPx: Float, strokeColor: Int = 0, strokePx: Int = 0): GradientDrawable {
         return GradientDrawable().apply {
@@ -171,18 +252,25 @@ class OverlayService : Service() {
         }
     }
 
+    private fun cardBg(s: Float, radiusDp: Float = 11f, color: Int = cardColor, stroke: Int = cardBorderColor): GradientDrawable {
+        return rounded(color, dp(radiusDp * s).toFloat(), stroke, dp(1f).coerceAtLeast(1))
+    }
+
+    private val baseW = 276f
+    private val baseH = 204f
+
     private fun computePanelScale(): Float {
         val dm = resources.displayMetrics
         val requested = Prefs.getSize(this) / 100f
-        val fitW = (dm.widthPixels - dp(24)) / dp(240f).toFloat()
-        val fitH = (dm.heightPixels - dp(24)) / dp(178f).toFloat()
-        val maxFit = min(fitW, fitH).coerceAtLeast(0.55f)
+        val fitW = (dm.widthPixels - dp(28)) / dp(baseW).toFloat()
+        val fitH = (dm.heightPixels - dp(24)) / dp(baseH).toFloat()
+        val maxFit = min(fitW, fitH).coerceAtLeast(0.65f)
         return min(requested, maxFit)
     }
 
     private fun resolveTopY(elementHeight: Int): Int {
         val dm = resources.displayMetrics
-        val pad = dp(8)
+        val pad = dp(12)
         val maxTop = (dm.heightPixels - elementHeight - pad).coerceAtLeast(pad)
         val ratio = Prefs.getHandleYRatio(this)
         return if (ratio != null) {
@@ -196,18 +284,28 @@ class OverlayService : Service() {
         }
     }
 
+    private fun shouldShowHandle(): Boolean {
+        return !panelOpen && (Prefs.isAlwaysShow(this) || inGame)
+    }
+
+    private fun updateHandleVisibility() {
+        handleView?.visibility = if (shouldShowHandle()) View.VISIBLE else View.GONE
+    }
+
     private fun createEdgeHandle() {
         val isLeft = Prefs.getSide(this) == "kiri"
-        val alphaPct = ((Prefs.getAlpha(this) / 100f) * 0.68f).coerceIn(0.32f, 0.78f)
+        val alphaPct = ((Prefs.getAlpha(this) / 100f) * 0.85f).coerceIn(0.45f, 0.92f)
         val bgAlpha = (alphaPct * 255).toInt()
-        val handleBg = (bgAlpha shl 24) or 0x00FFFFFF
+        val handleBg = (bgAlpha shl 24) or (bgColor and 0x00FFFFFF)
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            elevation = dp(4).toFloat()
             background = GradientDrawable().apply {
                 setColor(handleBg)
-                val r = dp(9).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), borderColor)
+                val r = dp(11).toFloat()
                 cornerRadii = if (isLeft) {
                     floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
                 } else {
@@ -216,15 +314,10 @@ class OverlayService : Service() {
             }
         }
 
-        val icon = TextView(this).apply {
-            text = "🍌"
-            textSize = 13f
-            gravity = Gravity.CENTER
-        }
-        box.addView(icon)
+        box.addView(BananaLogoView(this), LinearLayout.LayoutParams(dp(15), dp(15)))
 
-        val hPx = dp(40)
-        val wPx = dp(22)
+        val hPx = dp(48)
+        val wPx = dp(24)
         val lp = WindowManager.LayoutParams(
             wPx,
             hPx,
@@ -242,7 +335,7 @@ class OverlayService : Service() {
         var moved = false
         box.setOnTouchListener { _, ev ->
             val dm = resources.displayMetrics
-            val pad = dp(8)
+            val pad = dp(12)
             val maxTop = (dm.heightPixels - hPx - pad).coerceAtLeast(pad)
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -276,6 +369,7 @@ class OverlayService : Service() {
         handleView = box
         handleLp = lp
         wm.addView(box, lp)
+        updateHandleVisibility()
     }
 
     private fun createPill() {
@@ -283,9 +377,8 @@ class OverlayService : Service() {
             textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(0xFFFBF6E8.toInt())
-            background = rounded(0xB83A2B16.toInt(), dp(14).toFloat())
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            visibility = if (Prefs.isAdvEnabled(this@OverlayService, "pill", true)) View.VISIBLE else View.GONE
+            background = rounded(0xCC3A2B16.toInt(), dp(14).toFloat(), Prefs.getAccent(this@OverlayService), dp(1))
+            setPadding(dp(9), dp(4), dp(9), dp(4))
         }
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -295,8 +388,8 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(28)
-            y = dp(12)
+            x = dp(32)
+            y = dp(14)
         }
         pillView = tv
         pillLp = lp
@@ -306,9 +399,11 @@ class OverlayService : Service() {
 
     private fun updatePillText() {
         val tv = pillView ?: return
-        val show = Prefs.isAdvEnabled(this, "pill", true) && !panelOpen
+        val enabled = Prefs.isAdvEnabled(this, "pill", true)
+        val show = enabled && !panelOpen && (Prefs.isAlwaysShow(this) || inGame)
         tv.visibility = if (show) View.VISIBLE else View.GONE
         if (show) {
+            tv.background = rounded(0xCC3A2B16.toInt(), dp(14).toFloat(), Prefs.getAccent(this), dp(1))
             tv.text = "${statFps} FPS · ${statTemp}°C"
         }
     }
@@ -317,15 +412,32 @@ class OverlayService : Service() {
         if (panelOpen) closePanel() else openPanel()
     }
 
+    private fun ensureActiveTabVisible() {
+        if (activeTab != "side" && !Prefs.isTabVisible(this, activeTab)) {
+            val first = listOf("booster", "music", "adv", "apps", "side").firstOrNull {
+                it == "side" || Prefs.isTabVisible(this, it)
+            } ?: "side"
+            activeTab = first
+        }
+    }
+
     private fun openPanel() {
         if (panelOpen) return
         panelOpen = true
-        handleView?.visibility = View.GONE
+        editAppsMode = false
+        addingAppsMode = false
+        ensureActiveTabVisible()
+        updateHandleVisibility()
         updatePillText()
 
+        lastFrameWindowNs = 0L
+        frameCounter = 0
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+
         val scale = computePanelScale()
-        val w = dp(240f * scale)
-        val h = dp(178f * scale)
+        val w = dp(baseW * scale)
+        val h = dp(baseH * scale)
         val isLeft = Prefs.getSide(this) == "kiri"
 
         val container = LinearLayout(this).apply {
@@ -335,7 +447,7 @@ class OverlayService : Service() {
         }
 
         val lp = WindowManager.LayoutParams(
-            w + dp(18),
+            w + dp(20),
             h,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
@@ -362,6 +474,10 @@ class OverlayService : Service() {
     private fun closePanel() {
         if (!panelOpen) return
         panelOpen = false
+        addingAppsMode = false
+        editAppsMode = false
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+
         val container = panelView
         val isLeft = Prefs.getSide(this) == "kiri"
         if (container != null) {
@@ -372,63 +488,62 @@ class OverlayService : Service() {
                 .withEndAction {
                     removeViewSafe(container)
                     if (panelView === container) panelView = null
-                    handleView?.visibility = View.VISIBLE
+                    updateHandleVisibility()
                     updatePillText()
                 }
                 .start()
         } else {
-            handleView?.visibility = View.VISIBLE
+            updateHandleVisibility()
             updatePillText()
         }
     }
 
     private fun renderPanelContents(container: LinearLayout, s: Float) {
         container.removeAllViews()
+        ensureActiveTabVisible()
         val isLeft = Prefs.getSide(this) == "kiri"
         val acc = Prefs.getAccent(this)
-        val radius = dp(Prefs.getRadius(this) * 0.85f * s).toFloat()
+        val radius = dp((Prefs.getRadius(this).coerceAtLeast(8)) * 0.85f * s).toFloat()
 
         val panelCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = rounded(bgColor, radius)
-            setPadding(dp(6 * s), dp(6 * s), dp(6 * s), dp(6 * s))
+            elevation = dp(6).toFloat()
+            background = rounded(bgColor, radius, borderColor, dp(1).coerceAtLeast(1))
+            setPadding(dp(7 * s), dp(7 * s), dp(7 * s), dp(7 * s))
         }
 
-        // Left vertical tab rail
+        // Left vertical tab rail with crisp Canvas icons
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        val tabs = listOf(
-            "booster" to "🍌",
-            "music" to "🎵",
-            "adv" to "⚙",
-            "apps" to "⊞",
-            "side" to "◫"
-        ).filter { (id, _) -> id == "side" || Prefs.isTabVisible(this, id) }
+        val tabs = listOf("booster", "music", "adv", "apps", "side")
+            .filter { it == "side" || Prefs.isTabVisible(this, it) }
 
-        tabs.forEach { (id, glyph) ->
+        tabs.forEachIndexed { idx, id ->
             val on = id == activeTab
-            val btn = TextView(this).apply {
-                text = glyph
-                textSize = 11f * s
-                gravity = Gravity.CENTER
-                setTextColor(if (on) textColor else subColor)
-                background = rounded(if (on) acc else 0x00000000, dp(9 * s).toFloat())
+            val btn = FrameLayout(this).apply {
+                background = rounded(if (on) acc else 0x00000000, dp(10 * s).toFloat())
                 setOnClickListener {
                     activeTab = id
+                    editAppsMode = false
+                    addingAppsMode = false
                     renderPanelContents(container, s)
                 }
+                addView(
+                    TabIconView(context, id, if (on) textColor else subColor),
+                    FrameLayout.LayoutParams(dp(16 * s), dp(16 * s), Gravity.CENTER)
+                )
             }
-            rail.addView(btn, LinearLayout.LayoutParams(dp(28 * s), dp(29 * s)).apply {
-                bottomMargin = dp(4 * s)
+            rail.addView(btn, LinearLayout.LayoutParams(dp(32 * s), dp(34 * s)).apply {
+                if (idx < tabs.lastIndex) bottomMargin = dp(4 * s)
             })
         }
 
         // Main column
         val mainCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(5 * s), 0, 0, 0)
+            setPadding(dp(6 * s), 0, 0, 0)
         }
 
         val headerRow = LinearLayout(this).apply {
@@ -442,44 +557,61 @@ class OverlayService : Service() {
             "apps" to "APLIKASI",
             "side" to "ATUR SIDEBAR"
         )
+        val headerLogo = FrameLayout(this).apply {
+            background = rounded(pillBgColor, dp(9 * s).toFloat())
+            addView(BananaLogoView(context), FrameLayout.LayoutParams(dp(11 * s), dp(11 * s), Gravity.CENTER))
+        }
+        headerRow.addView(headerLogo, LinearLayout.LayoutParams(dp(18 * s), dp(18 * s)).apply { rightMargin = dp(5 * s) })
+
         headerRow.addView(TextView(this).apply {
             text = titleMap[activeTab] ?: "BANANA BOOSTER"
-            textSize = 9.5f * s
+            textSize = 10.5f * s
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(textColor)
+            letterSpacing = 0.03f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        headerRow.addView(TextView(this).apply {
-            text = "● ON"
-            textSize = 8f * s
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(greenColor)
-        })
-        mainCol.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18 * s)))
 
+        val onRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(View(context).apply {
+                background = rounded(greenDotColor, dp(3 * s).toFloat())
+            }, LinearLayout.LayoutParams(dp(6 * s), dp(6 * s)).apply { rightMargin = dp(3 * s) })
+            addView(TextView(context).apply {
+                text = "ON"
+                textSize = 9f * s
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+            })
+        }
+        headerRow.addView(onRow)
+        mainCol.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20 * s)).apply {
+            bottomMargin = dp(4 * s)
+        })
+
+        val bodyW = dp(222 * s)
+        val bodyH = dp(166 * s)
         val bodyWrap = FrameLayout(this)
         when (activeTab) {
             "booster" -> buildBoosterTab(bodyWrap, s, acc, container)
-            "music" -> buildMusicTab(bodyWrap, s, acc)
+            "music" -> buildMusicTab(bodyWrap, s, acc, container)
             "adv" -> buildAdvTab(bodyWrap, s, acc, container)
-            "apps" -> buildAppsTab(bodyWrap, s, acc)
+            "apps" -> buildAppsTab(bodyWrap, s, acc, container)
             "side" -> buildSideTab(bodyWrap, s, acc, container)
         }
-        mainCol.addView(bodyWrap, LinearLayout.LayoutParams(dp(193 * s), dp(144 * s)))
+        mainCol.addView(bodyWrap, LinearLayout.LayoutParams(bodyW, bodyH))
 
-        panelCard.addView(rail, LinearLayout.LayoutParams(dp(30 * s), ViewGroup.LayoutParams.MATCH_PARENT))
-        panelCard.addView(mainCol, LinearLayout.LayoutParams(dp(198 * s), ViewGroup.LayoutParams.MATCH_PARENT))
+        panelCard.addView(rail, LinearLayout.LayoutParams(dp(34 * s), ViewGroup.LayoutParams.MATCH_PARENT))
+        panelCard.addView(mainCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
 
-        val collapseBtn = TextView(this).apply {
-            text = if (isLeft) "‹" else "›"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(textColor)
-            gravity = Gravity.CENTER
+        val collapseBtn = FrameLayout(this).apply {
+            elevation = dp(4).toFloat()
             background = GradientDrawable().apply {
                 setColor(cardColor)
-                val r = dp(9).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), borderColor)
+                val r = dp(10).toFloat()
                 cornerRadii = if (isLeft) {
                     floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
                 } else {
@@ -487,12 +619,16 @@ class OverlayService : Service() {
                 }
             }
             setOnClickListener { closePanel() }
+            addView(
+                ChevronView(context, if (isLeft) "left" else "right", textColor),
+                FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER)
+            )
         }
 
-        val handleParams = LinearLayout.LayoutParams(dp(18), dp(40)).apply {
+        val handleParams = LinearLayout.LayoutParams(dp(20), dp(48)).apply {
             gravity = Gravity.CENTER_VERTICAL
         }
-        val cardParams = LinearLayout.LayoutParams(dp(240f * s), dp(178f * s))
+        val cardParams = LinearLayout.LayoutParams(dp(baseW * s), dp(baseH * s))
 
         if (isLeft) {
             container.addView(panelCard, cardParams)
@@ -507,130 +643,182 @@ class OverlayService : Service() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
-        // FPS card
+        val avgFps = if (fpsHistory.isNotEmpty()) (fpsHistory.sum() / fpsHistory.size) else statFps
+        val minFps = fpsHistory.minOrNull() ?: statFps
+
+        // FPS card with live sparkline
         val fpsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(cardColor, dp(11 * s).toFloat())
-            setPadding(dp(7 * s), dp(6 * s), dp(7 * s), dp(6 * s))
-            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(s, 12f)
+            setPadding(dp(8 * s), dp(7 * s), dp(8 * s), dp(7 * s))
+
             addView(TextView(context).apply {
                 text = "FPS · LIVE"
-                textSize = 8f * s
+                textSize = 8.5f * s
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(subColor)
             })
             addView(TextView(context).apply {
                 text = statFps.toString()
-                textSize = 26f * s
+                textSize = 30f * s
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(textColor)
+                includeFontPadding = false
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 0, 1f).apply {
+                gravity = Gravity.CENTER_VERTICAL
             })
             addView(TextView(context).apply {
-                text = "AVG ${statFps - 1} · MIN ${statFps - 5}"
-                textSize = 7.5f * s
+                text = "AVG $avgFps · MIN $minFps"
+                textSize = 8f * s
+                setTypeface(typeface, Typeface.BOLD)
                 setTextColor(subColor)
                 maxLines = 1
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(4 * s)
             })
+            addView(
+                SparklineView(context, fpsHistory.toList(), acc),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18 * s))
+            )
         }
-        top.addView(fpsCard, LinearLayout.LayoutParams(dp(82 * s), dp(102 * s)).apply { rightMargin = dp(5 * s) })
+        top.addView(fpsCard, LinearLayout.LayoutParams(dp(92 * s), dp(122 * s)).apply { rightMargin = dp(6 * s) })
 
         // Right column: CPU/GPU + PING/SUHU
         val rightCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
+        fun makeBarRow(label: String, pct: Int, fillColor: Int): LinearLayout {
+            val clamped = pct.coerceIn(0, 100)
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                val hdr = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(TextView(context).apply {
+                        text = label
+                        textSize = 9f * s
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(subColor)
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(TextView(context).apply {
+                        text = "$clamped%"
+                        textSize = 11f * s
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(textColor)
+                    })
+                }
+                addView(hdr, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(3 * s)
+                })
+
+                val track = FrameLayout(context).apply {
+                    background = rounded(trackOffColor, dp(3 * s).toFloat())
+                    val fillW = dp(104 * s) * clamped / 100
+                    addView(View(context).apply {
+                        background = rounded(fillColor, dp(3 * s).toFloat())
+                    }, FrameLayout.LayoutParams(fillW.coerceAtLeast(dp(4 * s)), ViewGroup.LayoutParams.MATCH_PARENT))
+                }
+                addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5 * s)))
+            }
+        }
+
         val cpuCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(cardColor, dp(11 * s).toFloat())
-            setPadding(dp(7 * s), dp(5 * s), dp(7 * s), dp(5 * s))
+            background = cardBg(s, 12f)
+            setPadding(dp(8 * s), dp(7 * s), dp(8 * s), dp(7 * s))
             gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(context).apply {
-                text = "CPU $statCpu%"
-                textSize = 9.5f * s
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(textColor)
-            })
-            addView(View(context).apply {
-                background = rounded(acc, dp(2 * s).toFloat())
-            }, LinearLayout.LayoutParams((dp(90 * s) * statCpu / 100f).toInt().coerceAtLeast(dp(6)), dp(4 * s)).apply {
-                topMargin = dp(2 * s)
-                bottomMargin = dp(5 * s)
-            })
-            addView(TextView(context).apply {
-                text = "GPU $statGpu%"
-                textSize = 9.5f * s
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(textColor)
-            })
-            addView(View(context).apply {
-                background = rounded(greenColor, dp(2 * s).toFloat())
-            }, LinearLayout.LayoutParams((dp(90 * s) * statGpu / 100f).toInt().coerceAtLeast(dp(6)), dp(4 * s)).apply {
-                topMargin = dp(2 * s)
-            })
+            addView(
+                makeBarRow("CPU", statCpu, acc),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(7 * s)
+                }
+            )
+            addView(makeBarRow("GPU", statGpu, greenDotColor))
         }
-        rightCol.addView(cpuCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(59 * s)).apply {
-            bottomMargin = dp(4 * s)
+        rightCol.addView(cpuCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72 * s)).apply {
+            bottomMargin = dp(6 * s)
         })
 
         val coolActive = Prefs.getCoolingUntil(this) > System.currentTimeMillis()
+        val pingCol = when {
+            statPing < 0 -> subColor
+            statPing <= 45 -> greenColor
+            statPing <= 90 -> orangeColor
+            else -> redColor
+        }
+        val tempCol = if (coolActive) greenColor else if (statTemp < Prefs.getThermalLimit(this)) orangeColor else redColor
+
         val netRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = rounded(cardColor, dp(11 * s).toFloat())
-            setPadding(dp(6 * s), dp(4 * s), dp(6 * s), dp(4 * s))
+            background = cardBg(s, 12f)
+            setPadding(dp(7 * s), dp(4 * s), dp(7 * s), dp(4 * s))
             gravity = Gravity.CENTER_VERTICAL
         }
         netRow.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(TextView(context).apply {
                 text = "PING"
-                textSize = 7.5f * s
+                textSize = 8f * s
+                setTypeface(typeface, Typeface.BOLD)
                 setTextColor(subColor)
             })
             addView(TextView(context).apply {
-                text = "${statPing}ms"
-                textSize = 11.5f * s
+                text = if (statPing >= 0) "${statPing}ms" else "--"
+                textSize = 13f * s
                 setTypeface(typeface, Typeface.BOLD)
-                setTextColor(greenColor)
+                setTextColor(pingCol)
             })
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
+        netRow.addView(View(this).apply {
+            setBackgroundColor(chipColor)
+        }, LinearLayout.LayoutParams(dp(1f).coerceAtLeast(1), dp(24 * s)).apply {
+            leftMargin = dp(4 * s)
+            rightMargin = dp(5 * s)
+        })
+
         netRow.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(if (coolActive) 0x223E9B4F else 0x00000000, dp(6 * s).toFloat())
-            setPadding(dp(4 * s), dp(1 * s), dp(4 * s), dp(1 * s))
+            background = rounded(if (coolActive) 0x243E9B4F else 0x00000000, dp(7 * s).toFloat())
+            setPadding(dp(4 * s), dp(2 * s), dp(4 * s), dp(2 * s))
             setOnClickListener {
                 val now = System.currentTimeMillis()
                 if (Prefs.getCoolingUntil(this@OverlayService) > now) {
                     Prefs.setCoolingUntil(this@OverlayService, 0L)
                     Root.bbctl("cool off")
+                    Toast.makeText(this@OverlayService, "Pendinginan dimatikan", Toast.LENGTH_SHORT).show()
                 } else {
                     Prefs.setCoolingUntil(this@OverlayService, now + 120_000L)
                     Root.bbctl("cool on")
+                    Toast.makeText(this@OverlayService, "Pendinginan aktif 2 menit", Toast.LENGTH_SHORT).show()
                 }
                 sendBroadcast(Intent(Prefs.ACTION_PREFS_CHANGED).setPackage(packageName))
                 renderPanelContents(panelRoot, s)
             }
             addView(TextView(context).apply {
                 text = if (coolActive) "ADEM ❄" else "SUHU"
-                textSize = 7.5f * s
+                textSize = 8f * s
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(if (coolActive) greenColor else subColor)
+                maxLines = 1
             })
             addView(TextView(context).apply {
                 text = "${statTemp}°C"
-                textSize = 11.5f * s
+                textSize = 13f * s
                 setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (coolActive) greenColor else orangeColor)
+                setTextColor(tempCol)
+                maxLines = 1
             })
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        rightCol.addView(netRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39 * s)))
-        top.addView(rightCol, LinearLayout.LayoutParams(0, dp(102 * s), 1f))
-        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(104 * s)))
+        rightCol.addView(netRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44 * s)))
+        top.addView(rightCol, LinearLayout.LayoutParams(0, dp(122 * s), 1f))
+        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(122 * s)))
 
         // Bottom mode chips + BOOST
         val bot = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4 * s), 0, 0)
+            setPadding(0, dp(6 * s), 0, 0)
         }
         val curMode = Prefs.getMode(this)
         listOf(
@@ -641,121 +829,213 @@ class OverlayService : Service() {
             val on = curMode == id
             bot.addView(TextView(this).apply {
                 text = label
-                textSize = 8f * s
+                textSize = 8.5f * s
                 setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 maxLines = 1
                 setTextColor(if (on) textColor else subColor)
-                background = rounded(if (on) acc else chipColor, dp(9 * s).toFloat())
+                background = rounded(if (on) acc else chipColor, dp(10 * s).toFloat())
                 setOnClickListener {
                     Prefs.setMode(this@OverlayService, id)
                     Root.bbctl("profile $id")
+                    sendBroadcast(Intent(Prefs.ACTION_PREFS_CHANGED).setPackage(packageName))
                     renderPanelContents(panelRoot, s)
                 }
-            }, LinearLayout.LayoutParams(0, dp(34 * s), wt).apply { rightMargin = dp(3 * s) })
+            }, LinearLayout.LayoutParams(0, dp(38 * s), wt).apply { rightMargin = dp(4 * s) })
         }
 
         bot.addView(TextView(this).apply {
             text = "BOOST"
-            textSize = 9.5f * s
+            textSize = 10.5f * s
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(textColor)
-            background = rounded(acc, dp(9 * s).toFloat())
+            background = rounded(acc, dp(10 * s).toFloat())
             setOnClickListener {
                 Root.bbctl("profile ${Prefs.getMode(this@OverlayService)}")
                 Root.bbctl("clearram")
+                Toast.makeText(this@OverlayService, "Boost & bersihkan RAM!", Toast.LENGTH_SHORT).show()
                 if (Prefs.isAutoCollapse(this@OverlayService)) closePanel()
             }
-        }, LinearLayout.LayoutParams(dp(50 * s), dp(34 * s)))
+        }, LinearLayout.LayoutParams(dp(56 * s), dp(38 * s)))
 
-        root.addView(bot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38 * s)))
-        parent.addView(root)
+        root.addView(bot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44 * s)))
+        parent.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    private fun buildMusicTab(parent: FrameLayout, s: Float, acc: Int) {
+    private fun formatTime(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val m = totalSec / 60L
+        val s = totalSec % 60L
+        return String.format(Locale.US, "%d:%02d", m, s)
+    }
+
+    private fun buildMusicTab(parent: FrameLayout, s: Float, acc: Int, panelRoot: LinearLayout) {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(cardColor, dp(11 * s).toFloat())
-            setPadding(dp(9 * s), dp(8 * s), dp(9 * s), dp(8 * s))
-            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(s, 12f)
+            setPadding(dp(10 * s), dp(9 * s), dp(10 * s), dp(9 * s))
         }
 
         val controller = findActiveMediaController()
         val meta = controller?.metadata
         val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Tidak ada pemutar aktif"
-        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "Putar musik di app favoritmu"
+        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "Putar lagu di app favoritmu"
         val isPlaying = controller?.playbackState?.state == PlaybackState.STATE_PLAYING
+        val dur = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: 100_000L
+        val pos = controller?.playbackState?.position?.coerceIn(0L, dur) ?: 0L
+        musicTrackKey = "$title|$artist|$dur"
+        musicPlayingState = isPlaying
 
-        card.addView(TextView(this).apply {
+        // Top: Vinyl Disc + Title/Artist + Animated EQ bars
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(
+            VinylDiscView(this, acc, isPlaying),
+            LinearLayout.LayoutParams(dp(54 * s), dp(54 * s)).apply { rightMargin = dp(10 * s) }
+        )
+
+        val infoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        infoCol.addView(TextView(this).apply {
             text = title
-            textSize = 11.5f * s
+            textSize = 12f * s
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(textColor)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        card.addView(TextView(this).apply {
+        infoCol.addView(TextView(this).apply {
             text = artist
-            textSize = 9.5f * s
+            textSize = 10f * s
             setTextColor(subColor)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(5 * s)
+        })
+
+        // 7-bar EQ visualizer
+        val eqRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+        }
+        val baseHeights = if (isPlaying) listOf(6, 13, 9, 15, 7, 12, 8) else listOf(3, 4, 3, 4, 3, 4, 3)
+        baseHeights.forEachIndexed { idx, h ->
+            val mod = if (isPlaying) ((h + (tickCount * (idx + 2)) % 9).coerceIn(4, 15)) else h
+            eqRow.addView(View(this).apply {
+                background = rounded(acc, dp(2 * s).toFloat())
+                alpha = 0.88f
+            }, LinearLayout.LayoutParams(0, dp(mod * s), 1f).apply {
+                if (idx < baseHeights.lastIndex) rightMargin = dp(2 * s)
+            })
+        }
+        infoCol.addView(eqRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(16 * s)))
+        topRow.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(topRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8 * s)
         })
 
-        val dur = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: 100L
-        val pos = controller?.playbackState?.position ?: 0L
+        // Custom accent SeekBar + time labels
+        val trackBg = rounded(trackOffColor, dp(3 * s).toFloat())
+        val progressFill = ClipDrawable(rounded(acc, dp(3 * s).toFloat()), Gravity.START, ClipDrawable.HORIZONTAL)
+        val layerDrawable = LayerDrawable(arrayOf(trackBg, progressFill)).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+        }
+        val thumbDot = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(acc)
+            setStroke(dp(1.5f), textColor)
+            setSize(dp(12 * s), dp(12 * s))
+        }
+
+        val posTv = TextView(this).apply {
+            text = formatTime(pos)
+            textSize = 9.5f * s
+            setTextColor(subColor)
+        }
+        musicPosTv = posTv
+
         val seek = SeekBar(this).apply {
             max = dur.toInt()
-            progress = pos.toInt().coerceIn(0, dur.toInt())
+            progress = pos.toInt()
+            progressDrawable = layerDrawable
+            thumb = thumbDot
+            setPadding(dp(4 * s), dp(2 * s), dp(4 * s), dp(2 * s))
+            splitTrack = false
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {}
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) posTv.text = formatTime(p.toLong())
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    musicSeeking = true
+                }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
+                    musicSeeking = false
                     sb?.let { controller?.transportControls?.seekTo(it.progress.toLong()) }
                 }
             })
         }
-        card.addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        musicSeekBar = seek
+        card.addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20 * s)))
+
+        val timeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(posTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(TextView(context).apply {
+                text = if (meta != null) formatTime(dur) else "0:00"
+                textSize = 9.5f * s
+                setTextColor(subColor)
+            })
+        }
+        card.addView(timeRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8 * s)
         })
 
+        // Controls row with crisp vector MediaActionIconView
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        controls.addView(TextView(this).apply {
-            text = "⏮"
-            textSize = 16f * s
-            gravity = Gravity.CENTER
-            setTextColor(textColor)
-            setOnClickListener { controller?.transportControls?.skipToPrevious() }
-        }, LinearLayout.LayoutParams(dp(34 * s), dp(30 * s)))
-
-        controls.addView(TextView(this).apply {
-            text = if (isPlaying) "⏸" else "▶"
-            textSize = 15f * s
-            gravity = Gravity.CENTER
-            setTextColor(textColor)
-            background = rounded(acc, dp(16 * s).toFloat())
+        val prevBtn = FrameLayout(this).apply {
             setOnClickListener {
-                if (isPlaying) controller?.transportControls?.pause()
-                else controller?.transportControls?.play()
+                controller?.transportControls?.skipToPrevious()
+                handler.postDelayed({ if (panelOpen && activeTab == "music") renderPanelContents(panelRoot, s) }, 250L)
             }
-        }, LinearLayout.LayoutParams(dp(34 * s), dp(34 * s)).apply {
-            leftMargin = dp(10 * s)
-            rightMargin = dp(10 * s)
-        })
+            addView(MediaActionIconView(context, "prev", textColor), FrameLayout.LayoutParams(dp(18 * s), dp(18 * s), Gravity.CENTER))
+        }
+        val playBtn = FrameLayout(this).apply {
+            background = rounded(acc, dp(18 * s).toFloat())
+            setOnClickListener {
+                if (controller == null) {
+                    Toast.makeText(this@OverlayService, "Belum ada pemutar musik aktif", Toast.LENGTH_SHORT).show()
+                } else {
+                    if (isPlaying) controller.transportControls.pause()
+                    else controller.transportControls.play()
+                    handler.postDelayed({ if (panelOpen && activeTab == "music") renderPanelContents(panelRoot, s) }, 220L)
+                }
+            }
+            addView(
+                MediaActionIconView(context, if (isPlaying) "pause" else "play", textColor),
+                FrameLayout.LayoutParams(dp(18 * s), dp(18 * s), Gravity.CENTER)
+            )
+        }
+        val nextBtn = FrameLayout(this).apply {
+            setOnClickListener {
+                controller?.transportControls?.skipToNext()
+                handler.postDelayed({ if (panelOpen && activeTab == "music") renderPanelContents(panelRoot, s) }, 250L)
+            }
+            addView(MediaActionIconView(context, "next", textColor), FrameLayout.LayoutParams(dp(18 * s), dp(18 * s), Gravity.CENTER))
+        }
 
-        controls.addView(TextView(this).apply {
-            text = "⏭"
-            textSize = 16f * s
-            gravity = Gravity.CENTER
-            setTextColor(textColor)
-            setOnClickListener { controller?.transportControls?.skipToNext() }
-        }, LinearLayout.LayoutParams(dp(34 * s), dp(30 * s)))
+        controls.addView(prevBtn, LinearLayout.LayoutParams(dp(34 * s), dp(32 * s)))
+        controls.addView(playBtn, LinearLayout.LayoutParams(dp(36 * s), dp(36 * s)).apply {
+            leftMargin = dp(14 * s)
+            rightMargin = dp(14 * s)
+        })
+        controls.addView(nextBtn, LinearLayout.LayoutParams(dp(34 * s), dp(32 * s)))
 
         card.addView(controls)
         parent.addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -765,34 +1045,66 @@ class OverlayService : Service() {
         return try {
             val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
             val comp = ComponentName(this, MediaListenerService::class.java)
-            msm.getActiveSessions(comp).firstOrNull()
+            val sessions = msm.getActiveSessions(comp)
+            sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: sessions.firstOrNull()
         } catch (_: SecurityException) {
             null
+        }
+    }
+
+    private fun buildPillSwitch(s: Float, on: Boolean, acc: Int): FrameLayout {
+        return FrameLayout(this).apply {
+            background = rounded(if (on) acc else borderColor, dp(10 * s).toFloat())
+            setPadding(dp(3 * s), dp(3 * s), dp(3 * s), dp(3 * s))
+            val thumb = View(context).apply {
+                background = rounded(0xFFFFFFFF.toInt(), dp(7 * s).toFloat())
+                elevation = dp(1).toFloat()
+            }
+            addView(thumb, FrameLayout.LayoutParams(dp(13 * s), dp(13 * s), if (on) Gravity.END else Gravity.START))
         }
     }
 
     private fun buildAdvTab(parent: FrameLayout, s: Float, acc: Int, panelRoot: LinearLayout) {
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val thermalLimit = Prefs.getThermalLimit(this)
         val rows = listOf(
-            Triple("thermal", "Thermal+", "Longgarkan limit panas (butuh root)"),
+            Triple("thermal", "Thermal+", "Batas ${thermalLimit}°C, performa tahan"),
             Triple("pill", "Pill FPS & Suhu", "Info kecil FPS & suhu di atas layar"),
             Triple("dnd", "Jangan Ganggu", "Senyapkan notif pas lagi main"),
             Triple("net", "Prioritas Jaringan", "Fokusin koneksi Wi-Fi buat game"),
             Triple("ram", "Auto Bersihkan RAM", "Bersihin memori otomatis pas masuk game"),
-            Triple("gesture", "Kunci Gestur", "Biar nggak kepencet keluar pas lagi seru")
+            Triple("gesture", "Kunci Gestur", "Blokir geser tepi layar biar nggak kepencet keluar")
         )
         rows.forEach { (key, title, desc) ->
             val on = Prefs.isAdvEnabled(this, key, key == "thermal" || key == "pill")
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = rounded(cardColor, dp(10 * s).toFloat())
-                setPadding(dp(8 * s), dp(5 * s), dp(8 * s), dp(5 * s))
+                background = cardBg(s, 11f)
+                setPadding(dp(9 * s), dp(5 * s), dp(9 * s), dp(5 * s))
                 setOnClickListener {
                     val next = !on
+                    val needsRoot = key in setOf("thermal", "dnd", "net", "gesture")
+                    if (needsRoot && !hasRootCached) {
+                        Root.checkRootAsync { ok ->
+                            hasRootCached = ok
+                            if (!ok) {
+                                handler.post {
+                                    Toast.makeText(
+                                        this@OverlayService,
+                                        "Aktifkan Superuser di KernelSU Manager agar fitur ini bekerja",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
                     Prefs.setAdvEnabled(this@OverlayService, key, next)
                     Root.bbctl("set $key ${if (next) 1 else 0}")
+                    if (key == "gesture" && next) {
+                        Toast.makeText(this@OverlayService, "Kunci Gestur aktif: geser tepi dikunci", Toast.LENGTH_SHORT).show()
+                    }
                     updatePillText()
                     renderPanelContents(panelRoot, s)
                 }
@@ -801,146 +1113,488 @@ class OverlayService : Service() {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(context).apply {
                     text = title
-                    textSize = 10f * s
+                    textSize = 10.5f * s
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(textColor)
                 })
-                addView(TextView(context).apply {
-                    text = desc
-                    textSize = 8f * s
-                    setTextColor(subColor)
-                    maxLines = 2
-                })
+                if (key == "pill" && on) {
+                    val previewPill = TextView(context).apply {
+                        text = "$statFps FPS  ${statTemp}°C"
+                        textSize = 8.5f * s
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(acc)
+                        background = rounded(textColor, dp(8 * s).toFloat())
+                        setPadding(dp(6 * s), dp(1 * s), dp(6 * s), dp(1 * s))
+                    }
+                    addView(previewPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(2 * s)
+                    })
+                } else {
+                    addView(TextView(context).apply {
+                        text = if (key == "thermal" && !on) "Longgarkan batas panas prosesor" else desc
+                        textSize = 8.5f * s
+                        setTextColor(subColor)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
             }
-            card.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            card.addView(TextView(this).apply {
-                text = if (on) "ON" else "OFF"
-                textSize = 8f * s
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (on) textColor else subColor)
-                background = rounded(if (on) acc else trackOffColor, dp(10 * s).toFloat())
-                setPadding(dp(7 * s), dp(3 * s), dp(7 * s), dp(3 * s))
+            card.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6 * s)
             })
-            col.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44 * s)).apply {
-                bottomMargin = dp(4 * s)
+            card.addView(buildPillSwitch(s, on, acc), LinearLayout.LayoutParams(dp(32 * s), dp(19 * s)))
+            col.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48 * s)).apply {
+                bottomMargin = dp(5 * s)
             })
         }
         scroll.addView(col)
         parent.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    private fun buildAppsTab(parent: FrameLayout, s: Float, acc: Int) {
+    private fun resolveAppMeta(id: String): Triple<String, Drawable?, String?> {
+        return when (id) {
+            "mini:notes" -> Triple("Catatan", null, "notes")
+            "mini:calc" -> Triple("Kalkulator", null, "calc")
+            else -> try {
+                val ai = packageManager.getApplicationInfo(id, 0)
+                val lbl = packageManager.getApplicationLabel(ai).toString()
+                val ico = packageManager.getApplicationIcon(ai)
+                Triple(lbl, ico, null)
+            } catch (_: Throwable) {
+                Triple(id.substringAfterLast('.'), null, "apps")
+            }
+        }
+    }
+
+    private fun buildAppsTab(parent: FrameLayout, s: Float, acc: Int, panelRoot: LinearLayout) {
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        if (addingAppsMode) {
+            // Quick inline picker inside sidebar
+            val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+            val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val current = Prefs.getFloatApps(this).toMutableList()
+            val pm = packageManager
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val pool = listOf("mini:notes", "mini:calc") + pm.queryIntentActivities(launcher, 0)
+                .map { it.activityInfo.packageName }
+                .distinct()
+                .filter { it != packageName }
+                .sortedBy { resolveAppMeta(it).first.lowercase() }
+
+            pool.forEach { id ->
+                val (label, icon, builtIn) = resolveAppMeta(id)
+                val on = current.contains(id)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = cardBg(s, 10f, if (on) 0xFFFFF5D6.toInt() else cardColor, if (on) acc else cardBorderColor)
+                    setPadding(dp(7 * s), dp(5 * s), dp(7 * s), dp(5 * s))
+                    setOnClickListener {
+                        if (on) current.remove(id) else current.add(id)
+                        Prefs.setFloatApps(this@OverlayService, current)
+                        sendBroadcast(Intent(Prefs.ACTION_PREFS_CHANGED).setPackage(packageName))
+                        renderPanelContents(panelRoot, s)
+                    }
+                }
+                if (icon != null) {
+                    row.addView(ImageView(this).apply {
+                        setImageDrawable(icon)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    }, LinearLayout.LayoutParams(dp(20 * s), dp(20 * s)).apply { rightMargin = dp(7 * s) })
+                } else {
+                    row.addView(ModeIconView(this, builtIn ?: "apps", textColor), LinearLayout.LayoutParams(dp(18 * s), dp(18 * s)).apply {
+                        rightMargin = dp(8 * s)
+                    })
+                }
+                row.addView(TextView(this).apply {
+                    text = label
+                    textSize = 9.5f * s
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(textColor)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(TextView(this).apply {
+                    text = if (on) "✓" else "+"
+                    textSize = 11f * s
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(textColor)
+                    gravity = Gravity.CENTER
+                    background = rounded(if (on) acc else chipColor, dp(6 * s).toFloat())
+                }, LinearLayout.LayoutParams(dp(20 * s), dp(20 * s)))
+                listCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32 * s)).apply {
+                    bottomMargin = dp(4 * s)
+                })
+            }
+            scroll.addView(listCol)
+            wrap.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+            val doneBtn = TextView(this).apply {
+                text = "Selesai"
+                textSize = 9.5f * s
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+                background = rounded(acc, dp(8 * s).toFloat())
+                setOnClickListener {
+                    addingAppsMode = false
+                    renderPanelContents(panelRoot, s)
+                }
+            }
+            wrap.addView(doneBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(26 * s)).apply {
+                topMargin = dp(5 * s)
+            })
+            parent.addView(wrap, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            return
+        }
+
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val grid = GridLayout(this).apply { columnCount = 3 }
-        val pm = packageManager
         val apps = Prefs.getFloatApps(this)
 
         apps.forEach { id ->
-            val label = when (id) {
-                "mini:notes" -> "Catatan"
-                "mini:calc" -> "Kalkulator"
-                else -> try {
-                    pm.getApplicationLabel(pm.getApplicationInfo(id, 0)).toString()
-                } catch (_: Throwable) {
-                    id
+            val (label, icon, builtIn) = resolveAppMeta(id)
+            val isOpen = (id == "mini:notes" && notesWin != null) || (id == "mini:calc" && calcWin != null)
+
+            val tileBox = FrameLayout(this).apply {
+                background = cardBg(s, 11f, cardColor, if (isOpen) acc else cardBorderColor)
+                setOnClickListener {
+                    if (editAppsMode) {
+                        val next = Prefs.getFloatApps(this@OverlayService).filter { it != id }
+                        Prefs.setFloatApps(this@OverlayService, next)
+                        sendBroadcast(Intent(Prefs.ACTION_PREFS_CHANGED).setPackage(packageName))
+                        renderPanelContents(panelRoot, s)
+                    } else {
+                        when (id) {
+                            "mini:notes" -> toggleNotesWindow()
+                            "mini:calc" -> toggleCalcWindow()
+                            else -> Root.bbctl("float $id")
+                        }
+                        if (Prefs.isAutoCollapse(this@OverlayService)) closePanel()
+                        else renderPanelContents(panelRoot, s)
+                    }
                 }
             }
-            val tile = LinearLayout(this).apply {
+
+            val tileInner = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                background = rounded(cardColor, dp(10 * s).toFloat())
-                setPadding(dp(4 * s), dp(6 * s), dp(4 * s), dp(6 * s))
-                setOnClickListener {
-                    when (id) {
-                        "mini:notes" -> toggleNotesWindow()
-                        "mini:calc" -> toggleCalcWindow()
-                        else -> Root.bbctl("float $id")
-                    }
-                    if (Prefs.isAutoCollapse(this@OverlayService)) closePanel()
+                setPadding(dp(4 * s), dp(6 * s), dp(4 * s), dp(5 * s))
+            }
+
+            if (icon != null) {
+                tileInner.addView(ImageView(this).apply {
+                    setImageDrawable(icon)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, LinearLayout.LayoutParams(dp(28 * s), dp(28 * s)).apply { bottomMargin = dp(4 * s) })
+            } else {
+                val badge = FrameLayout(this).apply {
+                    background = rounded(if (isOpen) acc else chipColor, dp(9 * s).toFloat())
+                    addView(
+                        ModeIconView(context, builtIn ?: "apps", textColor),
+                        FrameLayout.LayoutParams(dp(16 * s), dp(16 * s), Gravity.CENTER)
+                    )
                 }
-                addView(TextView(context).apply {
-                    text = label.take(2)
+                tileInner.addView(badge, LinearLayout.LayoutParams(dp(28 * s), dp(28 * s)).apply { bottomMargin = dp(4 * s) })
+            }
+
+            tileInner.addView(TextView(this).apply {
+                text = label
+                textSize = 9f * s
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(subColor)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+            })
+            tileBox.addView(tileInner, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+            if (editAppsMode) {
+                tileBox.addView(TextView(this).apply {
+                    text = "×"
                     textSize = 10f * s
                     setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(0xFFFFFFFF.toInt())
                     gravity = Gravity.CENTER
-                    setTextColor(textColor)
-                    background = rounded(acc, dp(8 * s).toFloat())
-                }, LinearLayout.LayoutParams(dp(26 * s), dp(26 * s)).apply { bottomMargin = dp(3 * s) })
-                addView(TextView(context).apply {
-                    text = label
-                    textSize = 8.5f * s
-                    setTextColor(subColor)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    gravity = Gravity.CENTER
+                    background = rounded(redColor, dp(7 * s).toFloat())
+                }, FrameLayout.LayoutParams(dp(14 * s), dp(14 * s), Gravity.TOP or Gravity.END).apply {
+                    topMargin = dp(3 * s)
+                    rightMargin = dp(3 * s)
+                })
+            } else if (isOpen) {
+                tileBox.addView(View(this).apply {
+                    background = rounded(greenDotColor, dp(3 * s).toFloat())
+                }, FrameLayout.LayoutParams(dp(6 * s), dp(6 * s), Gravity.TOP or Gravity.END).apply {
+                    topMargin = dp(5 * s)
+                    rightMargin = dp(5 * s)
                 })
             }
+
             val gp = GridLayout.LayoutParams().apply {
-                width = dp(60 * s)
-                height = dp(60 * s)
-                setMargins(0, 0, dp(4 * s), dp(4 * s))
+                width = dp(69 * s)
+                height = dp(64 * s)
+                setMargins(0, 0, dp(5 * s), dp(5 * s))
             }
-            grid.addView(tile, gp)
+            grid.addView(tileBox, gp)
         }
         scroll.addView(grid)
-        parent.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        wrap.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // Bottom bar: + Tambah | Edit (matching SidebarOverlay.tsx)
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(5 * s), 0, 0)
+        }
+        bar.addView(TextView(this).apply {
+            text = "+ Tambah"
+            textSize = 9f * s
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+            background = cardBg(s, 9f)
+            setOnClickListener {
+                addingAppsMode = true
+                editAppsMode = false
+                renderPanelContents(panelRoot, s)
+            }
+        }, LinearLayout.LayoutParams(0, dp(26 * s), 1f).apply { rightMargin = dp(5 * s) })
+
+        bar.addView(TextView(this).apply {
+            text = if (editAppsMode) "Selesai" else "Edit"
+            textSize = 9f * s
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(if (editAppsMode) textColor else subColor)
+            gravity = Gravity.CENTER
+            background = rounded(if (editAppsMode) acc else chipColor, dp(9 * s).toFloat())
+            setOnClickListener {
+                editAppsMode = !editAppsMode
+                renderPanelContents(panelRoot, s)
+            }
+        }, LinearLayout.LayoutParams(dp(64 * s), dp(26 * s)))
+
+        wrap.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(31 * s)))
+        parent.addView(wrap, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
     private fun buildSideTab(parent: FrameLayout, s: Float, acc: Int, panelRoot: LinearLayout) {
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        fun rowBtn(label: String, valText: String, onClick: () -> Unit) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = rounded(cardColor, dp(10 * s).toFloat())
-                setPadding(dp(8 * s), dp(6 * s), dp(8 * s), dp(6 * s))
-                setOnClickListener {
-                    onClick()
-                    refreshOverlayLayout()
-                    renderPanelContents(panelRoot, s)
-                }
-                addView(TextView(context).apply {
-                    text = label
-                    textSize = 9.5f * s
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(textColor)
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(TextView(context).apply {
-                    text = valText
-                    textSize = 8.5f * s
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(textColor)
-                    background = rounded(acc, dp(7 * s).toFloat())
-                    setPadding(dp(6 * s), dp(3 * s), dp(6 * s), dp(3 * s))
+        fun applySideChange() {
+            sendBroadcast(Intent(Prefs.ACTION_PREFS_CHANGED).setPackage(packageName))
+            refreshOverlayLayout()
+            renderPanelContents(panelRoot, s)
+        }
+
+        fun baseRow(): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(s, 11f)
+            setPadding(dp(9 * s), 0, dp(9 * s), 0)
+        }
+
+        fun optChip(label: String, on: Boolean, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 8.2f * s
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(if (on) textColor else subColor)
+            gravity = Gravity.CENTER
+            background = rounded(if (on) acc else chipColor, dp(7 * s).toFloat())
+            setPadding(dp(6 * s), dp(4 * s), dp(6 * s), dp(4 * s))
+            setOnClickListener {
+                onClick()
+                applySideChange()
+            }
+        }
+
+        fun addOptRow(label: String, opts: List<Triple<String, Boolean, () -> Unit>>) {
+            val row = baseRow()
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 10f * s
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            opts.forEachIndexed { idx, (txt, on, fn) ->
+                row.addView(optChip(txt, on, fn), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(23 * s)).apply {
+                    if (idx > 0) leftMargin = dp(3 * s)
                 })
             }
-            col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(33 * s)).apply {
-                bottomMargin = dp(4 * s)
+            col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(35 * s)).apply {
+                bottomMargin = dp(5 * s)
             })
         }
 
-        rowBtn("Posisi", if (Prefs.getSide(this) == "kiri") "KIRI" else "KANAN") {
-            Prefs.setSide(this, if (Prefs.getSide(this) == "kiri") "kanan" else "kiri")
+        fun addStepperRow(label: String, valStr: String, onDec: () -> Unit, onInc: () -> Unit) {
+            val row = baseRow()
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 10f * s
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            row.addView(TextView(this).apply {
+                text = "−"
+                textSize = 12f * s
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+                background = rounded(trackOffColor, dp(7 * s).toFloat())
+                setOnClickListener { onDec(); applySideChange() }
+            }, LinearLayout.LayoutParams(dp(22 * s), dp(22 * s)))
+
+            row.addView(TextView(this).apply {
+                text = valStr
+                textSize = 10f * s
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(dp(40 * s), ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            row.addView(TextView(this).apply {
+                text = "+"
+                textSize = 12f * s
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+                background = rounded(trackOffColor, dp(7 * s).toFloat())
+                setOnClickListener { onInc(); applySideChange() }
+            }, LinearLayout.LayoutParams(dp(22 * s), dp(22 * s)))
+
+            col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(35 * s)).apply {
+                bottomMargin = dp(5 * s)
+            })
         }
-        rowBtn("Transparan", "${Prefs.getAlpha(this)}%") {
-            val next = if (Prefs.getAlpha(this) >= 100) 40 else Prefs.getAlpha(this) + 10
-            Prefs.setAlpha(this, next)
+
+        fun addSwitchRow(label: String, checked: Boolean, onToggle: () -> Unit) {
+            val row = baseRow().apply {
+                setOnClickListener { onToggle(); applySideChange() }
+            }
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 10f * s
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(buildPillSwitch(s, checked, acc), LinearLayout.LayoutParams(dp(32 * s), dp(19 * s)))
+            col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(35 * s)).apply {
+                bottomMargin = dp(5 * s)
+            })
         }
-        rowBtn("Ukuran", "${Prefs.getSize(this)}%") {
-            val next = if (Prefs.getSize(this) >= 100) 70 else Prefs.getSize(this) + 10
-            Prefs.setSize(this, next)
+
+        val side = Prefs.getSide(this)
+        addOptRow("Posisi", listOf(
+            Triple("KIRI", side == "kiri") { Prefs.setSide(this, "kiri") },
+            Triple("KANAN", side == "kanan") { Prefs.setSide(this, "kanan") }
+        ))
+
+        val yPreset = Prefs.getYPreset(this)
+        val hasCustomY = Prefs.getHandleYRatio(this) != null
+        addOptRow("Letak", listOf(
+            Triple("ATAS", !hasCustomY && yPreset == 0) { Prefs.setYPreset(this, 0) },
+            Triple("TENGAH", !hasCustomY && yPreset == 1) { Prefs.setYPreset(this, 1) },
+            Triple("BAWAH", !hasCustomY && yPreset == 2) { Prefs.setYPreset(this, 2) }
+        ))
+
+        val alpha = Prefs.getAlpha(this)
+        addStepperRow("Transparan", "$alpha%", { Prefs.setAlpha(this, alpha - 10) }, { Prefs.setAlpha(this, alpha + 10) })
+
+        val size = Prefs.getSize(this)
+        addStepperRow("Ukuran", "$size%", { Prefs.setSize(this, size - 10) }, { Prefs.setSize(this, size + 10) })
+
+        val rad = Prefs.getRadius(this)
+        addStepperRow("Sudut", "${rad}dp", { Prefs.setRadius(this, rad - 4) }, { Prefs.setRadius(this, rad + 4) })
+
+        val th = Prefs.getThermalLimit(this)
+        addStepperRow("Batas Panas", "${th}°C", { Prefs.setThermalLimit(this, th - 5) }, { Prefs.setThermalLimit(this, th + 5) })
+
+        // Aksen color swatches
+        val swRow = baseRow()
+        swRow.addView(TextView(this).apply {
+            text = "Aksen"
+            textSize = 10f * s
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textColor)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        swatches.forEach { c ->
+            val on = c == acc
+            val wrap = FrameLayout(this).apply {
+                background = if (on) rounded(bgColor, dp(9 * s).toFloat(), textColor, dp(1.5f).coerceAtLeast(1)) else null
+                setPadding(dp(2 * s), dp(2 * s), dp(2 * s), dp(2 * s))
+                setOnClickListener {
+                    Prefs.setAccent(this@OverlayService, c)
+                    applySideChange()
+                }
+                addView(View(context).apply {
+                    background = rounded(c, dp(7 * s).toFloat())
+                }, FrameLayout.LayoutParams(dp(14 * s), dp(14 * s), Gravity.CENTER))
+            }
+            swRow.addView(wrap, LinearLayout.LayoutParams(dp(18 * s), dp(18 * s)).apply { leftMargin = dp(4 * s) })
         }
-        rowBtn("Tutup Otomatis", if (Prefs.isAutoCollapse(this)) "ON" else "OFF") {
+        col.addView(swRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(35 * s)).apply {
+            bottomMargin = dp(5 * s)
+        })
+
+        // Tab toggles
+        addOptRow("Tab", listOf(
+            Triple("BOOST", Prefs.isTabVisible(this, "booster")) { Prefs.setTabVisible(this, "booster", !Prefs.isTabVisible(this, "booster")) },
+            Triple("MUSIK", Prefs.isTabVisible(this, "music")) { Prefs.setTabVisible(this, "music", !Prefs.isTabVisible(this, "music")) },
+            Triple("ADV", Prefs.isTabVisible(this, "adv")) { Prefs.setTabVisible(this, "adv", !Prefs.isTabVisible(this, "adv")) },
+            Triple("APP", Prefs.isTabVisible(this, "apps")) { Prefs.setTabVisible(this, "apps", !Prefs.isTabVisible(this, "apps")) }
+        ))
+
+        addSwitchRow("Tutup Otomatis", Prefs.isAutoCollapse(this)) {
             Prefs.setAutoCollapse(this, !Prefs.isAutoCollapse(this))
         }
-        rowBtn("Selalu Muncul", if (Prefs.isAlwaysShow(this)) "ON" else "OFF") {
+        addSwitchRow("Selalu Muncul", Prefs.isAlwaysShow(this)) {
             Prefs.setAlwaysShow(this, !Prefs.isAlwaysShow(this))
         }
 
+        // Reset button
+        col.addView(TextView(this).apply {
+            text = "RESET KE AWAL"
+            textSize = 10f * s
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(orangeColor)
+            gravity = Gravity.CENTER
+            background = rounded(0x00000000, dp(11 * s).toFloat(), borderColor, dp(1.5f).coerceAtLeast(1))
+            setOnClickListener {
+                Prefs.resetSidebarDefaults(this@OverlayService)
+                applySideChange()
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34 * s)).apply {
+            bottomMargin = dp(2 * s)
+        })
+
         scroll.addView(col)
         parent.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun makeHeaderDraggable(hdr: View, winView: View, lp: WindowManager.LayoutParams) {
+        var downX = 0f
+        var downY = 0f
+        var origX = 0
+        var origY = 0
+        hdr.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    origX = lp.x
+                    origY = lp.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    lp.x = origX + (ev.rawX - downX).toInt()
+                    lp.y = origY + (ev.rawY - downY).toInt()
+                    try { wm.updateViewLayout(winView, lp) } catch (_: Throwable) {}
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun toggleNotesWindow() {
@@ -948,55 +1602,61 @@ class OverlayService : Service() {
         if (existing != null) {
             removeViewSafe(existing)
             notesWin = null
+            notesLp = null
             return
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(bgColor, dp(14).toFloat(), strokeColor = 0xFFE3D9BC.toInt(), strokePx = dp(1))
-            setPadding(dp(10), dp(8), dp(10), dp(10))
+            elevation = dp(8).toFloat()
+            background = rounded(bgColor, dp(16).toFloat(), borderColor, dp(1).coerceAtLeast(1))
+            setPadding(dp(12), dp(10), dp(12), dp(12))
         }
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            addView(ModeIconView(context, "notes", textColor), LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(6) })
             addView(TextView(context).apply {
                 text = "Catatan Cepat"
-                textSize = 12f
+                textSize = 13f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(textColor)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(TextView(context).apply {
                 text = "✕"
-                textSize = 14f
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
                 setTextColor(redColor)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
+                setPadding(dp(8), dp(2), dp(4), dp(2))
                 setOnClickListener { toggleNotesWindow() }
             })
         }
         val editor = EditText(this).apply {
             setText(Prefs.getNotes(this@OverlayService))
             hint = "Tulis catatan..."
-            textSize = 12f
+            textSize = 12.5f
             setTextColor(textColor)
-            setBackgroundColor(cardColor)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setHintTextColor(subColor)
+            background = rounded(cardColor, dp(10).toFloat(), cardBorderColor, dp(1))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             minLines = 3
         }
         val save = TextView(this).apply {
             text = "Simpan"
-            textSize = 11f
+            textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(textColor)
-            background = rounded(Prefs.getAccent(this@OverlayService), dp(8).toFloat())
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = rounded(Prefs.getAccent(this@OverlayService), dp(10).toFloat())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             setOnClickListener {
                 Prefs.setNotes(this@OverlayService, editor.text.toString())
+                Toast.makeText(this@OverlayService, "Catatan disimpan", Toast.LENGTH_SHORT).show()
             }
         }
         box.addView(hdr)
-        box.addView(editor, LinearLayout.LayoutParams(dp(200), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(6)
-            bottomMargin = dp(6)
+        box.addView(editor, LinearLayout.LayoutParams(dp(210), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+            bottomMargin = dp(8)
         })
         box.addView(save)
 
@@ -1008,8 +1668,12 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.CENTER
+            x = 0
+            y = 0
         }
+        makeHeaderDraggable(hdr, box, lp)
         notesWin = box
+        notesLp = lp
         wm.addView(box, lp)
     }
 
@@ -1018,44 +1682,48 @@ class OverlayService : Service() {
         if (existing != null) {
             removeViewSafe(existing)
             calcWin = null
+            calcLp = null
             return
         }
         var expr = ""
         val display = TextView(this).apply {
             text = "0"
-            textSize = 16f
+            textSize = 17f
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.END
             setTextColor(textColor)
-            background = rounded(cardColor, dp(8).toFloat())
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = rounded(cardColor, dp(10).toFloat(), cardBorderColor, dp(1))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(bgColor, dp(14).toFloat(), strokeColor = 0xFFE3D9BC.toInt(), strokePx = dp(1))
-            setPadding(dp(10), dp(8), dp(10), dp(10))
+            elevation = dp(8).toFloat()
+            background = rounded(bgColor, dp(16).toFloat(), borderColor, dp(1).coerceAtLeast(1))
+            setPadding(dp(12), dp(10), dp(12), dp(12))
         }
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            addView(ModeIconView(context, "calc", textColor), LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(6) })
             addView(TextView(context).apply {
                 text = "Kalkulator"
-                textSize = 12f
+                textSize = 13f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(textColor)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(TextView(context).apply {
                 text = "✕"
-                textSize = 14f
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
                 setTextColor(redColor)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
+                setPadding(dp(8), dp(2), dp(4), dp(2))
                 setOnClickListener { toggleCalcWindow() }
             })
         }
         box.addView(hdr)
-        box.addView(display, LinearLayout.LayoutParams(dp(180), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(6)
-            bottomMargin = dp(6)
+        box.addView(display, LinearLayout.LayoutParams(dp(188), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+            bottomMargin = dp(8)
         })
 
         val grid = GridLayout(this).apply { columnCount = 4 }
@@ -1068,11 +1736,11 @@ class OverlayService : Service() {
         keys.forEach { k ->
             val btn = TextView(this).apply {
                 text = k
-                textSize = 13f
+                textSize = 13.5f
                 setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 setTextColor(textColor)
-                background = rounded(if (k == "=") Prefs.getAccent(this@OverlayService) else chipColor, dp(7).toFloat())
+                background = rounded(if (k == "=") Prefs.getAccent(this@OverlayService) else chipColor, dp(8).toFloat())
                 setOnClickListener {
                     when (k) {
                         "C" -> {
@@ -1094,9 +1762,9 @@ class OverlayService : Service() {
                 }
             }
             grid.addView(btn, GridLayout.LayoutParams().apply {
-                width = dp(42)
-                height = dp(34)
-                setMargins(dp(1), dp(1), dp(1), dp(1))
+                width = dp(44)
+                height = dp(35)
+                setMargins(dp(1.5f), dp(1.5f), dp(1.5f), dp(1.5f))
             })
         }
         box.addView(grid)
@@ -1109,8 +1777,12 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.CENTER
+            x = 0
+            y = 0
         }
+        makeHeaderDraggable(hdr, box, lp)
         calcWin = box
+        calcLp = lp
         wm.addView(box, lp)
     }
 
@@ -1137,14 +1809,65 @@ class OverlayService : Service() {
                     currentNum = ""
                 }
             }
-            if (total % 1.0 == 0.0) total.toLong().toString() else String.format(java.util.Locale.US, "%.2f", total)
+            if (total % 1.0 == 0.0) total.toLong().toString() else String.format(Locale.US, "%.2f", total)
         } catch (_: Throwable) {
             "Error"
         }
     }
 
+    private fun pollPingAsync() {
+        netExec.execute {
+            val measured = try {
+                val t0 = System.nanoTime()
+                Socket().use { sock ->
+                    sock.connect(InetSocketAddress("1.1.1.1", 53), 900)
+                }
+                ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceIn(2, 999)
+            } catch (_: Throwable) {
+                -1
+            }
+            statPing = measured
+        }
+    }
+
+    private fun pollForegroundApp() {
+        Root.bbctl("fg") { out ->
+            val pkg = out.trim()
+            if (pkg.isEmpty() || pkg == lastFgPkg) return@bbctl
+            lastFgPkg = pkg
+            val games = Prefs.getGames(this)
+            val nowInGame = games.contains(pkg)
+            if (nowInGame != inGame) {
+                inGame = nowInGame
+                if (inGame) {
+                    Root.bbctl("game start ${Prefs.getMode(this)}")
+                    if (Prefs.isAdvEnabled(this, "ram", false)) {
+                        Root.bbctl("clearram")
+                    }
+                } else {
+                    Root.bbctl("game stop")
+                }
+                handler.post {
+                    updateHandleVisibility()
+                    updatePillText()
+                }
+            }
+        }
+    }
+
+    private fun getRefreshRateFallback(): Int {
+        return try {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            val d = dm.getDisplay(Display.DEFAULT_DISPLAY)
+            (d?.refreshRate ?: 60f).roundToInt().coerceIn(30, 144)
+        } catch (_: Throwable) {
+            60
+        }
+    }
+
     private fun pollStatsAndRefresh() {
         Root.bbctl("stats") { out ->
+            var probedFps = 0
             val parts = out.trim().split(' ')
             parts.forEach { kv ->
                 val eq = kv.indexOf('=')
@@ -1155,14 +1878,41 @@ class OverlayService : Service() {
                         "cpu" -> v.toIntOrNull()?.let { statCpu = it }
                         "gpu" -> v.toIntOrNull()?.let { statGpu = it }
                         "temp" -> v.toIntOrNull()?.let { statTemp = it }
+                        "fps" -> v.toIntOrNull()?.let { probedFps = it }
                     }
                 }
             }
+            val nextFps = when {
+                probedFps in 10..240 -> probedFps
+                panelOpen && measuredDisplayFps in 20..144 -> measuredDisplayFps
+                else -> getRefreshRateFallback()
+            }
+            statFps = nextFps
+            fpsHistory.add(nextFps)
+            while (fpsHistory.size > 20) fpsHistory.removeAt(0)
+
             handler.post {
                 updatePillText()
                 val pv = panelView
-                if (panelOpen && pv != null && activeTab == "booster") {
-                    renderPanelContents(pv, computePanelScale())
+                if (panelOpen && pv != null) {
+                    if (activeTab == "booster") {
+                        renderPanelContents(pv, computePanelScale())
+                    } else if (activeTab == "music") {
+                        val c = findActiveMediaController()
+                        val m = c?.metadata
+                        val t = m?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Tidak ada pemutar aktif"
+                        val a = m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "Putar lagu di app favoritmu"
+                        val d = m?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: 100_000L
+                        val p = c?.playbackState?.position?.coerceIn(0L, d) ?: 0L
+                        val pl = c?.playbackState?.state == PlaybackState.STATE_PLAYING
+                        val key = "$t|$a|$d"
+                        if (key != musicTrackKey || pl != musicPlayingState) {
+                            renderPanelContents(pv, computePanelScale())
+                        } else if (!musicSeeking) {
+                            musicSeekBar?.progress = p.toInt()
+                            musicPosTv?.text = formatTime(p)
+                        }
+                    }
                 }
             }
         }
@@ -1178,9 +1928,9 @@ class OverlayService : Service() {
             val lp = panelLp
             if (lp != null) {
                 val isLeft = Prefs.getSide(this) == "kiri"
-                val w = dp(240f * s)
-                val h = dp(178f * s)
-                lp.width = w + dp(18)
+                val w = dp(baseW * s)
+                val h = dp(baseH * s)
+                lp.width = w + dp(20)
                 lp.height = h
                 lp.gravity = (if (isLeft) Gravity.START else Gravity.END) or Gravity.TOP
                 lp.y = resolveTopY(h)
@@ -1188,7 +1938,7 @@ class OverlayService : Service() {
             }
             pv.alpha = Prefs.getAlpha(this) / 100f
             renderPanelContents(pv, s)
-            handleView?.visibility = View.GONE
+            updateHandleVisibility()
         }
         updatePillText()
     }
