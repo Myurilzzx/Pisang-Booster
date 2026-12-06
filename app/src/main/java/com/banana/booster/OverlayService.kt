@@ -952,7 +952,7 @@ class OverlayService : Service() {
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(bgColor, dp(14).toFloat(), borderColor = 0xFFE3D9BC.toInt(), strokePx = dp(1))
+            background = rounded(bgColor, dp(14).toFloat(), strokeColor = 0xFFE3D9BC.toInt(), strokePx = dp(1))
             setPadding(dp(10), dp(8), dp(10), dp(10))
         }
         val hdr = LinearLayout(this).apply {
@@ -1032,7 +1032,7 @@ class OverlayService : Service() {
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(bgColor, dp(14).toFloat(), borderColor = 0xFFE3D9BC.toInt(), strokePx = dp(1))
+            background = rounded(bgColor, dp(14).toFloat(), strokeColor = 0xFFE3D9BC.toInt(), strokePx = dp(1))
             setPadding(dp(10), dp(8), dp(10), dp(10))
         }
         val hdr = LinearLayout(this).apply {
@@ -1137,7 +1137,7 @@ class OverlayService : Service() {
                     currentNum = ""
                 }
             }
-            if (total % 1.0 == 0.0) total.toLong().toString() else String.format("%.2f", total)
+            if (total % 1.0 == 0.0) total.toLong().toString() else String.format(java.util.Locale.US, "%.2f", total)
         } catch (_: Throwable) {
             "Error"
         }
