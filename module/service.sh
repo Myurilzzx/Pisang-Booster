@@ -25,3 +25,16 @@ else
 fi
 
 "$MODDIR/bin/bbctl" profile "${INIT_MODE:-seimbang}" >/dev/null 2>&1
+
+# Pastikan APK pendamping & izinnya terpasang (fallback bila flash lewat recovery)
+(
+  i=0
+  while [ "$i" -lt 15 ]; do
+    /system/bin/pm path android >/dev/null 2>&1 && break
+    sleep 2
+    i=$((i + 1))
+  done
+  BB_TARGET_DIR="$MODDIR"
+  BB_PRINT_MODE="quiet"
+  . "$MODDIR/bin/install_apk.sh"
+) >/dev/null 2>&1 &

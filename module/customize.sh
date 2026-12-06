@@ -13,8 +13,14 @@ fi
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/bin/bbctl" 0 0 0755
+set_perm "$MODPATH/bin/install_apk.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 
-ui_print "- Banana Booster v0.2.0 siap dipakai (universal CPU/GPU sysfs)"
+BB_TARGET_DIR="$MODPATH"
+BB_PRINT_MODE="ui"
+. "$MODPATH/bin/install_apk.sh"
+
+ui_print "- Banana Booster v0.2.0 all-in-one siap dipakai!"
+ui_print "- Catatan: aktifkan Superuser di KernelSU Manager untuk Banana Booster"

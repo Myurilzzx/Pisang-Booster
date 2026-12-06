@@ -329,7 +329,7 @@ class MainActivity : Activity() {
 
         if (!hasRoot) {
             val rootHint = TextView(this).apply {
-                text = "Akses root belum terdeteksi — mode UI tetap bisa dipakai"
+                text = "Akses root belum aktif — aktifkan Superuser di KernelSU Manager"
                 textSize = 11.5f
                 setTextColor(orangeColor)
                 gravity = Gravity.CENTER

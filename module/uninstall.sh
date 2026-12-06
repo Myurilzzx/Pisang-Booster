@@ -24,3 +24,7 @@ for g in /sys/class/devfreq/*mali* /sys/class/devfreq/*gpu* /sys/class/kgsl/kgsl
     [ "$BEST_MAX" -gt 0 ] && echo "$BEST_MAX" > "$g/max_freq" 2>/dev/null
   fi
 done
+
+# Hapus aplikasi pendamping & data state modul
+/system/bin/pm uninstall com.banana.booster >/dev/null 2>&1
+rm -rf /data/adb/banana_booster

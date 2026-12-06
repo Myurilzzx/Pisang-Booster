@@ -8,27 +8,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-module:
-    name: Build KernelSU Module
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set executable permissions
-        run: |
-          chmod +x module/bin/bbctl module/customize.sh module/service.sh module/action.sh module/uninstall.sh
-
-      - name: Package KernelSU module zip
-        run: |
-          cd module && zip -r ../BananaBooster-module.zip . -x '*.DS_Store'
-
-      - name: Upload module artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: BananaBooster-module
-          path: BananaBooster-module.zip
-
   build-apk:
     name: Build Android APK
     runs-on: ubuntu-latest
@@ -55,10 +34,45 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build Debug APK
-        run: gradle -p app assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle -p app assembleDebug --no-daemon --stacktrace
+          ls -lh app/build/outputs/apk/debug/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: BananaBooster-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  build-module:
+    name: Build All-in-One KernelSU Module
+    needs: build-apk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built APK into module
+        uses: actions/download-artifact@v4
+        with:
+          name: BananaBooster-apk
+          path: module/app
+
+      - name: Prepare module APK and permissions
+        run: |
+          APK_FILE="$(find module/app -maxdepth 2 -name '*.apk' | head -n 1)"
+          test -n "$APK_FILE"
+          [ "$APK_FILE" != "module/app/BananaBooster.apk" ] && mv -f "$APK_FILE" module/app/BananaBooster.apk
+          chmod +x module/bin/bbctl module/bin/install_apk.sh module/customize.sh module/service.sh module/action.sh module/uninstall.sh
+
+      - name: Package All-in-One KernelSU module zip
+        run: |
+          cd module && zip -r ../BananaBooster-module.zip . -x '*.DS_Store'
+
+      - name: Upload module artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BananaBooster-module
+          path: BananaBooster-module.zip
+          if-no-files-found: error
