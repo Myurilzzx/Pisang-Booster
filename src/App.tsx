@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AppMenu } from './components/AppMenu';
-import { GameStage } from './components/GameStage';
+import { GameOrientation, GameStage } from './components/GameStage';
 import { BananaLogo } from './components/Icons';
 import { APP_POOL, PALETTE } from './constants';
 import { useBananaState } from './hooks/useBananaState';
@@ -9,6 +9,7 @@ type ViewMode = 'both' | 'app' | 'game';
 
 export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('both');
+  const [orientation, setOrientation] = useState<GameOrientation>('landscape');
   const state = useBananaState();
   const { prefs } = state;
 
@@ -43,11 +44,11 @@ export function App() {
             <BananaLogo size={20} />
           </span>
           <div>
-            <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: '0.06em' }}>
+            <div style={{ fontSize: 15, fontWeight: 800, letterSpacing: '0.06em' }}>
               BANANA BOOSTER
             </div>
-            <div style={{ fontSize: 11, color: PALETTE.SUB }}>
-              Asisten Game &amp; Sidebar Overlay · v0.2.0
+            <div style={{ fontSize: 11, color: PALETTE.SUB, fontWeight: 600 }}>
+              Game Turbo &amp; Sidebar Overlay · v0.2.0
             </div>
           </div>
         </div>
@@ -74,7 +75,7 @@ export function App() {
                   background: active ? prefs.cfg.acc : PALETTE.CHIP,
                   color: active ? PALETTE.TEXT : PALETTE.SUB,
                   fontSize: 12,
-                  fontWeight: 600,
+                  fontWeight: 700,
                   cursor: 'pointer',
                 }}
               >
@@ -95,6 +96,7 @@ export function App() {
               games={prefs.games}
               floatApps={prefs.floatApps}
               noteBanner={state.noteBanner}
+              coolingSec={state.coolingSec}
               onToggleService={() => state.setServiceEnabled(!prefs.serviceEnabled)}
               onSelectMode={state.setMode}
               onCool={state.triggerCool}
@@ -109,6 +111,8 @@ export function App() {
 
         {(viewMode === 'both' || viewMode === 'game') && (
           <GameStage
+            orientation={orientation}
+            onChangeOrientation={setOrientation}
             serviceEnabled={prefs.serviceEnabled}
             panelOpen={state.panelOpen}
             activeTab={state.activeTab}
@@ -116,6 +120,7 @@ export function App() {
             cfg={prefs.cfg}
             adv={prefs.adv}
             telemetry={state.telemetry}
+            coolingSec={state.coolingSec}
             games={prefs.games}
             floatApps={prefs.floatApps}
             openWindows={state.openWindows}
@@ -137,6 +142,7 @@ export function App() {
             }}
             onSelectMode={state.setMode}
             onBoost={state.triggerBoost}
+            onCool={state.triggerCool}
             onToggleAdv={state.toggleAdv}
             onToggleAppWindow={state.toggleWindow}
             onCloseAppWindow={state.closeWindow}
@@ -147,6 +153,7 @@ export function App() {
             onMusicToggle={state.toggleMusicPlay}
             onMusicNext={state.nextTrack}
             onMusicPrev={state.prevTrack}
+            onSeekMusic={state.seekMusic}
             onPatchCfg={state.patchCfg}
             onResetCfg={state.resetCfg}
           />

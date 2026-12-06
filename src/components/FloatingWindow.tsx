@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { evaluateCalc, formatCalcResult } from '../calcEval';
 import { PALETTE } from '../constants';
+import type { Track } from '../types';
 
 interface FloatingWindowProps {
   appId: string;
@@ -10,11 +11,25 @@ interface FloatingWindowProps {
   radius: number;
   initialX: number;
   initialY: number;
+  zIndex: number;
   notes: string;
   onChangeNotes: (v: string) => void;
   onClose: () => void;
+  onFocus: () => void;
   boundsWidth: number;
   boundsHeight: number;
+  track?: Track;
+  musicPlaying?: boolean;
+  musicPos?: number;
+  onMusicToggle?: () => void;
+  onMusicPrev?: () => void;
+  onMusicNext?: () => void;
+}
+
+function formatSec(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 export function FloatingWindow({
@@ -25,31 +40,71 @@ export function FloatingWindow({
   radius,
   initialX,
   initialY,
+  zIndex,
   notes,
   onChangeNotes,
   onClose,
+  onFocus,
   boundsWidth,
   boundsHeight,
+  track,
+  musicPlaying,
+  musicPos = 0,
+  onMusicToggle,
+  onMusicPrev,
+  onMusicNext,
 }: FloatingWindowProps) {
   const isCalc = appId === 'mini:calc';
   const isNotes = appId === 'mini:notes';
-  const winWidth = isCalc ? 228 : 260;
-  const winHeight = isCalc ? 304 : 210;
+  const winWidth = Math.min(isCalc ? 220 : 252, Math.max(176, boundsWidth - 16));
+  const winHeight = Math.min(isCalc ? 290 : 210, Math.max(168, boundsHeight - 16));
 
-  const [pos, setPos] = useState({ x: initialX, y: initialY });
+  const clampPos = (x: number, y: number) => ({
+    x: Math.max(8, Math.min(Math.max(8, boundsWidth - winWidth - 8), x)),
+    y: Math.max(8, Math.min(Math.max(8, boundsHeight - winHeight - 8), y)),
+  });
+
+  const [pos, setPos] = useState(() => clampPos(initialX, initialY));
+  const [isClosing, setIsClosing] = useState(false);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
 
+  const handleClose = () => {
+    if (isClosing) return;
+    setIsClosing(true);
+    window.setTimeout(onClose, 130);
+  };
+
+  useEffect(() => {
+    setPos((prev) => clampPos(prev.x, prev.y));
+  }, [boundsWidth, boundsHeight]);
+
   // Calculator state
   const [expr, setExpr] = useState('');
-  // Simulated mini-app states for system freeform apps
-  const [browserQuery, setBrowserQuery] = useState('Guide build item meta');
+  // Browser state
+  const [browserQuery, setBrowserQuery] = useState('Build item meta terbaru');
+  // SMS state
   const [smsDraft, setSmsDraft] = useState('');
-  const [smsLog, setSmsLog] = useState<string[]>(['Raka: Gas mabar rank?', 'Kamu: Bentar, lagi loading']);
+  const [smsLog, setSmsLog] = useState<string[]>([
+    'Raka: Gas mabar rank?',
+    'Kamu: Bentar, lagi loading',
+  ]);
+  // Recorder state
   const [recActive, setRecActive] = useState(false);
+  const [recSeconds, setRecSeconds] = useState(0);
+  const [lastSavedRec, setLastSavedRec] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!recActive) return;
+    const id = window.setInterval(() => {
+      setRecSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [recActive]);
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    onFocus();
     if ((e.target as HTMLElement).closest('button')) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
@@ -64,9 +119,7 @@ export function FloatingWindow({
     if (!dragRef.current) return;
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
-    const nextX = Math.max(8, Math.min(boundsWidth - winWidth - 8, dragRef.current.origX + dx));
-    const nextY = Math.max(8, Math.min(boundsHeight - winHeight - 8, dragRef.current.origY + dy));
-    setPos({ x: nextX, y: nextY });
+    setPos(clampPos(dragRef.current.origX + dx, dragRef.current.origY + dy));
   };
 
   const onPointerUp = () => {
@@ -91,6 +144,7 @@ export function FloatingWindow({
       return;
     }
     if (k === '=') {
+      if (expr.trim() === '') return;
       const res = evaluateCalc(expr);
       setExpr(res !== null ? formatCalcResult(res) : 'Error');
       return;
@@ -99,10 +153,13 @@ export function FloatingWindow({
     setExpr((prev) => (prev === 'Error' ? mapped : prev + mapped));
   };
 
-  const bgAlpha = Math.max(0.82, alpha / 100);
+  const bgAlpha = Math.max(0.84, alpha / 100);
+  const browserPresets = ['Build Meta', 'Tier List', 'Combo Skill'];
 
   return (
     <div
+      onPointerDown={onFocus}
+      className={isClosing ? undefined : 'bb-pop-in'}
       style={{
         position: 'absolute',
         left: pos.x,
@@ -116,8 +173,11 @@ export function FloatingWindow({
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        zIndex: 30,
+        zIndex,
         backdropFilter: 'blur(6px)',
+        opacity: isClosing ? 0 : 1,
+        transform: isClosing ? 'scale(0.92)' : undefined,
+        transition: isClosing ? 'opacity 130ms ease, transform 130ms ease' : undefined,
       }}
     >
       {/* Draggable Title Bar */}
@@ -135,10 +195,10 @@ export function FloatingWindow({
           touchAction: 'none',
         }}
       >
-        <span style={{ fontSize: 12, fontWeight: 600, color: PALETTE.TEXT }}>{title}</span>
+        <span style={{ fontSize: 12, fontWeight: 700, color: PALETTE.TEXT }}>{title}</span>
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleClose}
           aria-label={`Tutup ${title}`}
           style={{
             border: 0,
@@ -166,7 +226,7 @@ export function FloatingWindow({
           <textarea
             value={notes}
             onChange={(e) => onChangeNotes(e.target.value)}
-            placeholder="Tulis catatan…"
+            placeholder="Tulis catatan di sini…"
             style={{
               flex: 1,
               width: '100%',
@@ -186,14 +246,15 @@ export function FloatingWindow({
         {isCalc && (
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div
+              className="bb-num"
               style={{
                 background: PALETTE.CARD,
                 borderRadius: 12,
                 padding: '6px 10px',
                 textAlign: 'right',
-                fontSize: 20,
-                fontWeight: 600,
-                minHeight: 38,
+                fontSize: 19,
+                fontWeight: 700,
+                minHeight: 36,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -218,7 +279,7 @@ export function FloatingWindow({
                           background: strong ? accent : PALETTE.CHIP,
                           color: PALETTE.TEXT,
                           fontSize: 15,
-                          fontWeight: 600,
+                          fontWeight: 700,
                           cursor: 'pointer',
                         }}
                       >
@@ -233,11 +294,12 @@ export function FloatingWindow({
         )}
 
         {appId === 'sys:browser' && (
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6, minHeight: 0 }}>
             <input
               type="text"
               value={browserQuery}
               onChange={(e) => setBrowserQuery(e.target.value)}
+              placeholder="Cari panduan atau build…"
               style={{
                 border: 0,
                 borderRadius: 12,
@@ -245,24 +307,49 @@ export function FloatingWindow({
                 fontSize: 12,
                 background: PALETTE.CARD,
                 color: PALETTE.TEXT,
-                fontFamily: 'inherit',
+                outline: 'none',
               }}
             />
+            <div style={{ display: 'flex', gap: 4 }}>
+              {browserPresets.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setBrowserQuery(preset)}
+                  style={{
+                    flex: 1,
+                    border: 0,
+                    borderRadius: 8,
+                    padding: '4px 6px',
+                    background: browserQuery === preset ? accent : PALETTE.CHIP,
+                    color: PALETTE.TEXT,
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
             <div
+              className="bb-scroll-hidden"
               style={{
                 flex: 1,
                 borderRadius: 12,
                 background: PALETTE.CARD,
-                padding: 10,
+                padding: 8,
                 fontSize: 11,
                 color: PALETTE.SUB,
-                lineHeight: 1.5,
+                lineHeight: 1.45,
+                overflowY: 'auto',
               }}
             >
-              <div style={{ fontWeight: 600, color: PALETTE.TEXT, marginBottom: 4 }}>
-                Jendela Mengambang · Browser
+              <div style={{ fontWeight: 700, color: PALETTE.TEXT, marginBottom: 3 }}>
+                Hasil: {browserQuery || 'Beranda'}
               </div>
-              Menampilkan pencarian cepat untuk "{browserQuery}" tanpa keluar dari game.
+              Ringkasan cepat "{browserQuery || 'tips push rank'}" kebuka mengambang tanpa perlu
+              keluar dari game.
             </div>
           </div>
         )}
@@ -319,7 +406,6 @@ export function FloatingWindow({
                   fontSize: 11,
                   background: PALETTE.CARD,
                   color: PALETTE.TEXT,
-                  fontFamily: 'inherit',
                 }}
               />
               <button
@@ -331,7 +417,7 @@ export function FloatingWindow({
                   background: accent,
                   color: PALETTE.TEXT,
                   fontSize: 11,
-                  fontWeight: 600,
+                  fontWeight: 700,
                   cursor: 'pointer',
                 }}
               >
@@ -341,7 +427,7 @@ export function FloatingWindow({
           </div>
         )}
 
-        {(appId === 'sys:music' || appId === 'sys:recorder') && (
+        {appId === 'sys:recorder' && (
           <div
             style={{
               flex: 1,
@@ -352,39 +438,176 @@ export function FloatingWindow({
               flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
-              gap: 10,
+              gap: 8,
               textAlign: 'center',
             }}
           >
-            <div style={{ fontSize: 13, fontWeight: 600 }}>
-              {appId === 'sys:recorder'
-                ? recActive
-                  ? 'Merekam suara…'
-                  : 'Perekam Suara Siap'
-                : 'Pemutar Musik Mengambang'}
+            <div style={{ fontSize: 13, fontWeight: 700 }}>
+              {recActive ? 'Lagi merekam…' : 'Perekam Suara'}
             </div>
-            {appId === 'sys:recorder' ? (
-              <button
-                type="button"
-                onClick={() => setRecActive((r) => !r)}
-                style={{
-                  border: 0,
-                  borderRadius: 999,
-                  padding: '8px 16px',
-                  background: recActive ? PALETTE.RED : accent,
-                  color: recActive ? '#FFFFFF' : PALETTE.TEXT,
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                {recActive ? 'Hentikan' : 'Mulai Rekam'}
-              </button>
-            ) : (
-              <div style={{ fontSize: 11, color: PALETTE.SUB }}>
-                Gunakan tab MUSIK di sidebar untuk kontrol penuh lagu.
+            <div
+              className="bb-num"
+              style={{
+                fontSize: 22,
+                fontWeight: 800,
+                color: recActive ? PALETTE.RED : PALETTE.TEXT,
+              }}
+            >
+              {formatSec(recSeconds)}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (recActive) {
+                  setRecActive(false);
+                  setLastSavedRec(recSeconds);
+                } else {
+                  setRecSeconds(0);
+                  setLastSavedRec(null);
+                  setRecActive(true);
+                }
+              }}
+              style={{
+                border: 0,
+                borderRadius: 999,
+                padding: '8px 18px',
+                background: recActive ? PALETTE.RED : accent,
+                color: recActive ? '#FFFFFF' : PALETTE.TEXT,
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {recActive ? 'Stop Rekam' : 'Mulai Rekam'}
+            </button>
+            {lastSavedRec !== null && !recActive && (
+              <div className="bb-num" style={{ fontSize: 10, color: PALETTE.GREEN, fontWeight: 700 }}>
+                Rekaman tersimpan ({formatSec(lastSavedRec)})
               </div>
             )}
+          </div>
+        )}
+
+        {appId === 'sys:music' && (
+          <div
+            style={{
+              flex: 1,
+              borderRadius: 14,
+              background: PALETTE.CARD,
+              padding: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 6,
+            }}
+          >
+            <div>
+              <div
+                style={{
+                  fontSize: 13,
+                  fontWeight: 800,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {track?.title ?? 'Pemutar Musik'}
+              </div>
+              <div style={{ fontSize: 11, color: PALETTE.SUB }}>
+                {track?.artist ?? 'Playlist Game'}
+              </div>
+            </div>
+
+            {track && (
+              <div>
+                <div
+                  style={{
+                    height: 4,
+                    borderRadius: 2,
+                    background: PALETTE.TRACK_OFF,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      height: '100%',
+                      width: `${Math.min(100, (musicPos / track.dur) * 100).toFixed(1)}%`,
+                      background: accent,
+                    }}
+                  />
+                </div>
+                <div
+                  className="bb-num"
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: 10,
+                    color: PALETTE.SUB,
+                    marginTop: 3,
+                  }}
+                >
+                  <span>{formatSec(musicPos)}</span>
+                  <span>{formatSec(track.dur)}</span>
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
+              <button
+                type="button"
+                onClick={onMusicPrev}
+                aria-label="Lagu sebelumnya"
+                style={{
+                  width: 30,
+                  height: 30,
+                  border: 0,
+                  borderRadius: 15,
+                  background: PALETTE.CHIP,
+                  color: PALETTE.TEXT,
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  fontWeight: 800,
+                }}
+              >
+                ⏮
+              </button>
+              <button
+                type="button"
+                onClick={onMusicToggle}
+                aria-label="Putar atau jeda"
+                style={{
+                  width: 38,
+                  height: 38,
+                  border: 0,
+                  borderRadius: 19,
+                  background: accent,
+                  color: PALETTE.TEXT,
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  fontWeight: 800,
+                }}
+              >
+                {musicPlaying ? '❚❚' : '▶'}
+              </button>
+              <button
+                type="button"
+                onClick={onMusicNext}
+                aria-label="Lagu berikutnya"
+                style={{
+                  width: 30,
+                  height: 30,
+                  border: 0,
+                  borderRadius: 15,
+                  background: PALETTE.CHIP,
+                  color: PALETTE.TEXT,
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  fontWeight: 800,
+                }}
+              >
+                ⏭
+              </button>
+            </div>
           </div>
         )}
       </div>

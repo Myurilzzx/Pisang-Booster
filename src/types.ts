@@ -20,6 +20,7 @@ export interface SidebarConfig {
   };
   auto: boolean;
   alwaysShow: boolean;
+  handleYRatio?: number | null;
 }
 
 export interface PoolApp {

@@ -1,0 +1,26 @@
+#!/system/bin/sh
+MODDIR="${0%/*}"
+
+# Kembalikan thermal override & wifi override ke kondisi normal sebelum modul dihapus
+cmd thermalservice reset >/dev/null 2>&1
+cmd wifi force-low-latency-mode disabled >/dev/null 2>&1
+cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1
+
+# Kembalikan batas max CPU/GPU ke maksimum hardware masing-masing
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+  [ -d "$p" ] || continue
+  MAXF="$(cat "$p/cpuinfo_max_freq" 2>/dev/null)"
+  [ -n "$MAXF" ] && echo "$MAXF" > "$p/scaling_max_freq" 2>/dev/null
+done
+
+for g in /sys/class/devfreq/*mali* /sys/class/devfreq/*gpu* /sys/class/kgsl/kgsl-3d0/devfreq; do
+  [ -d "$g" ] || continue
+  AVAIL="$(cat "$g/available_frequencies" 2>/dev/null)"
+  if [ -n "$AVAIL" ]; then
+    BEST_MAX=0
+    for f in $AVAIL; do
+      [ "$f" -gt "$BEST_MAX" ] 2>/dev/null && BEST_MAX="$f"
+    done
+    [ "$BEST_MAX" -gt 0 ] && echo "$BEST_MAX" > "$g/max_freq" 2>/dev/null
+  fi
+done

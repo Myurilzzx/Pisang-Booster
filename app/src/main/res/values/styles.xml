@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="BananaTheme" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@color/bb_bg</item>
+        <item name="android:statusBarColor">@color/bb_bg</item>
+        <item name="android:navigationBarColor">@color/bb_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

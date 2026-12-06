@@ -31,7 +31,7 @@ export const PROFILES: Record<ModeId, ProfileDef> = {
     id: 'hemat',
     name: 'HEMAT',
     title: 'Hemat Daya',
-    desc: 'Utamakan baterai',
+    desc: 'Biar baterai lebih awet',
     gov: 'schedutil',
     cpuLittle: 70,
     cpuBig: 50,
@@ -45,7 +45,7 @@ export const PROFILES: Record<ModeId, ProfileDef> = {
     id: 'seimbang',
     name: 'SEIMBANG',
     title: 'Seimbang',
-    desc: 'Baterai dan performa seimbang',
+    desc: 'Pas buat harian & main santai',
     gov: 'schedutil',
     cpuLittle: 100,
     cpuBig: 85,
@@ -59,7 +59,7 @@ export const PROFILES: Record<ModeId, ProfileDef> = {
     id: 'turbo',
     name: 'TURBO',
     title: 'Turbo',
-    desc: 'Utamakan performa, tutup app latar',
+    desc: 'Performa mentok, tutup app latar',
     gov: 'schedutil',
     cpuLittle: 100,
     cpuBig: 100,
@@ -72,12 +72,12 @@ export const PROFILES: Record<ModeId, ProfileDef> = {
 };
 
 export const ADV_ROWS: ReadonlyArray<{ key: AdvKey; title: string; desc: string }> = [
-  { key: 'thermal', title: 'Thermal+', desc: 'Naikkan batas termal (butuh root)' },
-  { key: 'pill', title: 'Pill FPS & Suhu', desc: 'Tampil kecil di atas layar game' },
-  { key: 'dnd', title: 'Jangan Ganggu', desc: 'Blokir notifikasi saat main' },
-  { key: 'net', title: 'Prioritas Jaringan', desc: 'Utamakan data untuk game' },
-  { key: 'ram', title: 'Bersihkan RAM Otomatis', desc: 'Kosongkan memori sebelum game' },
-  { key: 'gesture', title: 'Kunci Gestur Layar', desc: 'Cegah keluar game tak sengaja' },
+  { key: 'thermal', title: 'Thermal+', desc: 'Longgarkan limit panas (butuh root)' },
+  { key: 'pill', title: 'Pill FPS & Suhu', desc: 'Info kecil FPS & suhu di atas layar' },
+  { key: 'dnd', title: 'Jangan Ganggu', desc: 'Senyapkan notif pas lagi main' },
+  { key: 'net', title: 'Prioritas Jaringan', desc: 'Fokusin koneksi Wi-Fi buat game' },
+  { key: 'ram', title: 'Auto Bersihkan RAM', desc: 'Bersihin memori otomatis pas masuk game' },
+  { key: 'gesture', title: 'Kunci Gestur', desc: 'Biar nggak kepencet keluar pas lagi seru' },
 ];
 
 export const DEFAULT_ADV: Record<AdvKey, boolean> = {
@@ -123,7 +123,7 @@ export const DEFAULT_CFG: SidebarConfig = {
   side: 'kiri',
   y: 0,
   alpha: 80,
-  size: 100,
+  size: 90,
   radius: 16,
   thermalLimit: 75,
   acc: '#F4C832',
@@ -135,4 +135,5 @@ export const DEFAULT_CFG: SidebarConfig = {
   },
   auto: false,
   alwaysShow: true,
+  handleYRatio: null,
 };

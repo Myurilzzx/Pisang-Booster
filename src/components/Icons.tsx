@@ -20,11 +20,11 @@ export function BananaLogo({ size = 23 }: { size?: number }) {
   );
 }
 
-export function TabBananaIcon() {
+export function TabBananaIcon({ size = 20 }: { size?: number }) {
   return (
     <svg
-      width="20"
-      height="20"
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -38,11 +38,11 @@ export function TabBananaIcon() {
   );
 }
 
-export function TabAdvIcon() {
+export function TabAdvIcon({ size = 20 }: { size?: number }) {
   return (
     <svg
-      width="20"
-      height="20"
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -57,11 +57,11 @@ export function TabAdvIcon() {
   );
 }
 
-export function TabAppsIcon() {
+export function TabAppsIcon({ size = 20 }: { size?: number }) {
   return (
     <svg
-      width="20"
-      height="20"
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -76,11 +76,11 @@ export function TabAppsIcon() {
   );
 }
 
-export function TabSidebarIcon() {
+export function TabSidebarIcon({ size = 20 }: { size?: number }) {
   return (
     <svg
-      width="20"
-      height="20"
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -94,11 +94,11 @@ export function TabSidebarIcon() {
   );
 }
 
-export function TabMusicIcon() {
+export function TabMusicIcon({ size = 20 }: { size?: number }) {
   return (
     <svg
-      width="20"
-      height="20"
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -137,24 +137,26 @@ export function VinylDisc({
   accent,
   trackColor,
   spinning,
+  size = 100,
 }: {
   accent: string;
   trackColor: string;
   spinning: boolean;
+  size?: number;
 }) {
   return (
     <div
       style={{
         flex: 'none',
-        width: 100,
-        height: 100,
+        width: size,
+        height: size,
         borderRadius: '50%',
         boxShadow: '0 6px 18px rgba(90,65,20,.2)',
         animation: 'dspin 7s linear infinite',
         animationPlayState: spinning ? 'running' : 'paused',
       }}
     >
-      <svg width="100" height="100" viewBox="0 0 100 100" aria-hidden="true">
+      <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
         <defs>
           <linearGradient id="bbVinylLabel" x1="0" y1="0" x2="1" y2="1">
             <stop offset="0" stopColor={accent} />

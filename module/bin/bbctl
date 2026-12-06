@@ -1,0 +1,377 @@
+#!/system/bin/sh
+# Banana Booster Controller (bbctl) - Universal Root Tuning Script
+# Aman untuk Helio G99, G100, Dimensity, Snapdragon, Exynos, dan Unisoc.
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+MOD_DIR="$(dirname "$SCRIPT_DIR")"
+STATE_DIR="/data/adb/banana_booster"
+CONF_FILE="$STATE_DIR/profiles.conf"
+LOG_FILE="$STATE_DIR/bb.log"
+
+mkdir -p "$STATE_DIR"
+
+if [ ! -f "$CONF_FILE" ] && [ -f "$MOD_DIR/config/profiles.conf" ]; then
+  cp -f "$MOD_DIR/config/profiles.conf" "$CONF_FILE"
+fi
+
+# Nilai default aman
+DEFAULT_MODE=seimbang
+HEMAT_GOV=schedutil
+HEMAT_LITTLE_PCT=70
+HEMAT_BIG_PCT=55
+HEMAT_GPU_PCT=55
+SEIMBANG_GOV=schedutil
+SEIMBANG_LITTLE_PCT=100
+SEIMBANG_BIG_PCT=85
+SEIMBANG_GPU_PCT=85
+TURBO_GOV=schedutil
+TURBO_LITTLE_PCT=100
+TURBO_BIG_PCT=100
+TURBO_GPU_PCT=100
+COOL_GOV=schedutil
+COOL_LITTLE_PCT=65
+COOL_BIG_PCT=45
+COOL_GPU_PCT=50
+THERMAL_ON_CMD=""
+THERMAL_OFF_CMD=""
+
+[ -f "$CONF_FILE" ] && . "$CONF_FILE"
+
+log_msg() {
+  printf '%s %s\n' "$(date '+%H:%M:%S' 2>/dev/null)" "$1" >> "$LOG_FILE"
+  # Batasi ukuran log agar tidak menumpuk
+  if [ -f "$LOG_FILE" ] && [ "$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)" -gt 200 ]; then
+    tail -n 100 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv -f "$LOG_FILE.tmp" "$LOG_FILE"
+  fi
+}
+
+write_node() {
+  path="$1"
+  val="$2"
+  [ -e "$path" ] || return 1
+  if [ -w "$path" ] || chmod 644 "$path" 2>/dev/null; then
+    if printf '%s' "$val" > "$path" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  log_msg "gagal tulis $path <- $val"
+  return 1
+}
+
+# Pilih frekuensi tersedia terdekat <= target
+pick_freq() {
+  avail="$1"
+  minf="$2"
+  maxf="$3"
+  pct="$4"
+  [ "$pct" -lt 10 ] 2>/dev/null && pct=10
+  [ "$pct" -gt 100 ] 2>/dev/null && pct=100
+  target=$((minf + (maxf - minf) * pct / 100))
+
+  if [ -n "$avail" ]; then
+    chosen=""
+    for f in $avail; do
+      if [ "$f" -le "$target" ] 2>/dev/null; then
+        if [ -z "$chosen" ] || [ "$f" -gt "$chosen" ] 2>/dev/null; then
+          chosen="$f"
+        fi
+      fi
+    done
+    if [ -z "$chosen" ]; then
+      chosen="$minf"
+    fi
+    printf '%s' "$chosen"
+  else
+    printf '%s' "$target"
+  fi
+}
+
+find_gpu_devfreq() {
+  for d in /sys/class/devfreq/*mali* /sys/class/devfreq/*gpu* /sys/class/kgsl/kgsl-3d0/devfreq; do
+    if [ -d "$d" ] && [ -e "$d/max_freq" ]; then
+      printf '%s' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_thermal_zone() {
+  best=""
+  for z in /sys/class/thermal/thermal_zone*; do
+    [ -d "$z" ] || continue
+    t="$(cat "$z/type" 2>/dev/null | tr 'A-Z' 'a-z')"
+    case "$t" in
+      *soc*|*mtktscpu*|*cpu*|*tsens*|*ap*)
+        if [ -r "$z/temp" ]; then
+          best="$z/temp"
+          break
+        fi
+        ;;
+    esac
+  done
+  if [ -z "$best" ] && [ -r /sys/class/thermal/thermal_zone0/temp ]; then
+    best="/sys/class/thermal/thermal_zone0/temp"
+  fi
+  printf '%s' "$best"
+}
+
+apply_tuning() {
+  gov="$1"
+  little_pct="$2"
+  big_pct="$3"
+  gpu_pct="$4"
+
+  # Tentukan frekuensi max terendah sebagai batas deteksi cluster LITTLE vs BIG
+  min_cluster_max=0
+  for p in /sys/devices/system/cpu/cpufreq/policy*; do
+    [ -d "$p" ] || continue
+    cmax="$(cat "$p/cpuinfo_max_freq" 2>/dev/null)"
+    [ -n "$cmax" ] || continue
+    if [ "$min_cluster_max" -eq 0 ] || [ "$cmax" -lt "$min_cluster_max" ] 2>/dev/null; then
+      min_cluster_max="$cmax"
+    fi
+  done
+
+  for p in /sys/devices/system/cpu/cpufreq/policy*; do
+    [ -d "$p" ] || continue
+    cmin="$(cat "$p/cpuinfo_min_freq" 2>/dev/null)"
+    cmax="$(cat "$p/cpuinfo_max_freq" 2>/dev/null)"
+    [ -n "$cmin" ] && [ -n "$cmax" ] || continue
+    avail="$(cat "$p/scaling_available_frequencies" 2>/dev/null)"
+    agov="$(cat "$p/scaling_available_governors" 2>/dev/null)"
+
+    if [ "$cmax" -le "$min_cluster_max" ] 2>/dev/null; then
+      pct="$little_pct"
+    else
+      pct="$big_pct"
+    fi
+
+    # Pasang governor hanya jika tersedia di kernel
+    case " $agov " in
+      *" $gov "*) write_node "$p/scaling_governor" "$gov" ;;
+    esac
+
+    target_max="$(pick_freq "$avail" "$cmin" "$cmax" "$pct")"
+    write_node "$p/scaling_min_freq" "$cmin"
+    write_node "$p/scaling_max_freq" "$target_max"
+  done
+
+  gpu_dir="$(find_gpu_devfreq)"
+  if [ -n "$gpu_dir" ]; then
+    g_avail="$(cat "$gpu_dir/available_frequencies" 2>/dev/null)"
+    g_min=""
+    g_max=""
+    for f in $g_avail; do
+      [ -z "$g_min" ] || [ "$f" -lt "$g_min" ] 2>/dev/null && g_min="$f"
+      [ -z "$g_max" ] || [ "$f" -gt "$g_max" ] 2>/dev/null && g_max="$f"
+    done
+    if [ -n "$g_min" ] && [ -n "$g_max" ]; then
+      g_target="$(pick_freq "$g_avail" "$g_min" "$g_max" "$gpu_pct")"
+      write_node "$gpu_dir/min_freq" "$g_min"
+      write_node "$gpu_dir/max_freq" "$g_target"
+    fi
+  fi
+}
+
+apply_mode() {
+  mode="$1"
+  case "$mode" in
+    hemat)
+      apply_tuning "$HEMAT_GOV" "$HEMAT_LITTLE_PCT" "$HEMAT_BIG_PCT" "$HEMAT_GPU_PCT"
+      ;;
+    turbo)
+      apply_tuning "$TURBO_GOV" "$TURBO_LITTLE_PCT" "$TURBO_BIG_PCT" "$TURBO_GPU_PCT"
+      ;;
+    cool)
+      apply_tuning "$COOL_GOV" "$COOL_LITTLE_PCT" "$COOL_BIG_PCT" "$COOL_GPU_PCT"
+      return 0
+      ;;
+    *)
+      mode="seimbang"
+      apply_tuning "$SEIMBANG_GOV" "$SEIMBANG_LITTLE_PCT" "$SEIMBANG_BIG_PCT" "$SEIMBANG_GPU_PCT"
+      ;;
+  esac
+  printf '%s' "$mode" > "$STATE_DIR/mode"
+  log_msg "mode=$mode diterapkan"
+}
+
+read_cpu_pct() {
+  # Hitung rata-rata frekuensi aktif terhadap max sebagai estimasi beban CPU
+  total=0
+  count=0
+  for p in /sys/devices/system/cpu/cpufreq/policy*; do
+    [ -d "$p" ] || continue
+    cur="$(cat "$p/scaling_cur_freq" 2>/dev/null)"
+    maxf="$(cat "$p/cpuinfo_max_freq" 2>/dev/null)"
+    if [ -n "$cur" ] && [ -n "$maxf" ] && [ "$maxf" -gt 0 ] 2>/dev/null; then
+      pct=$((cur * 100 / maxf))
+      total=$((total + pct))
+      count=$((count + 1))
+    fi
+  done
+  if [ "$count" -gt 0 ]; then
+    printf '%s' $((total / count))
+  else
+    printf '25'
+  fi
+}
+
+read_gpu_pct() {
+  if [ -r /sys/kernel/ged/hal/gpu_utilization ]; then
+    val="$(awk '{print int($1)}' /sys/kernel/ged/hal/gpu_utilization 2>/dev/null)"
+    [ -n "$val" ] && printf '%s' "$val" && return 0
+  fi
+  if [ -r /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage ]; then
+    val="$(tr -dc '0-9' < /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage 2>/dev/null)"
+    [ -n "$val" ] && printf '%s' "$val" && return 0
+  fi
+  gpu_dir="$(find_gpu_devfreq)"
+  if [ -n "$gpu_dir" ] && [ -r "$gpu_dir/cur_freq" ] && [ -r "$gpu_dir/max_freq" ]; then
+    cur="$(cat "$gpu_dir/cur_freq" 2>/dev/null)"
+    maxf="$(cat "$gpu_dir/max_freq" 2>/dev/null)"
+    if [ -n "$cur" ] && [ -n "$maxf" ] && [ "$maxf" -gt 0 ] 2>/dev/null; then
+      printf '%s' $((cur * 100 / maxf))
+      return 0
+    fi
+  fi
+  printf '30'
+}
+
+read_temp_c() {
+  tz="$(find_thermal_zone)"
+  if [ -n "$tz" ] && [ -r "$tz" ]; then
+    raw="$(cat "$tz" 2>/dev/null)"
+    if [ -n "$raw" ]; then
+      if [ "$raw" -gt 1000 ] 2>/dev/null; then
+        printf '%s' $((raw / 1000))
+      else
+        printf '%s' "$raw"
+      fi
+      return 0
+    fi
+  fi
+  printf '48'
+}
+
+set_adv() {
+  key="$1"
+  val="$2"
+  printf '%s' "$val" > "$STATE_DIR/adv_$key"
+  case "$key" in
+    thermal)
+      if [ "$val" = "1" ]; then
+        cmd thermalservice override-status 0 >/dev/null 2>&1
+        [ -n "$THERMAL_ON_CMD" ] && sh -c "$THERMAL_ON_CMD" >/dev/null 2>&1
+      else
+        cmd thermalservice reset >/dev/null 2>&1
+        [ -n "$THERMAL_OFF_CMD" ] && sh -c "$THERMAL_OFF_CMD" >/dev/null 2>&1
+      fi
+      ;;
+    net)
+      if [ "$val" = "1" ]; then
+        cmd wifi force-low-latency-mode enabled >/dev/null 2>&1
+        cmd wifi force-hi-perf-mode enabled >/dev/null 2>&1
+      else
+        cmd wifi force-low-latency-mode disabled >/dev/null 2>&1
+        cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1
+      fi
+      ;;
+  esac
+  log_msg "set $key=$val"
+}
+
+cmd_name="$1"
+shift 2>/dev/null
+
+case "$cmd_name" in
+  profile)
+    apply_mode "${1:-$DEFAULT_MODE}"
+    ;;
+
+  cool)
+    action="${1:-toggle}"
+    cur_cool="$(cat "$STATE_DIR/cooling" 2>/dev/null)"
+    if [ "$action" = "toggle" ]; then
+      if [ "$cur_cool" = "1" ]; then action="off"; else action="on"; fi
+    fi
+    if [ "$action" = "on" ]; then
+      printf '1' > "$STATE_DIR/cooling"
+      apply_mode "cool"
+      log_msg "pendinginan dinyalakan"
+    else
+      printf '0' > "$STATE_DIR/cooling"
+      saved_mode="$(cat "$STATE_DIR/mode" 2>/dev/null)"
+      apply_mode "${saved_mode:-$DEFAULT_MODE}"
+      log_msg "pendinginan dimatikan"
+    fi
+    ;;
+
+  clearram)
+    am kill-all >/dev/null 2>&1
+    sync
+    [ -w /proc/sys/vm/drop_caches ] && echo 1 > /proc/sys/vm/drop_caches 2>/dev/null
+    log_msg "clearram dijalankan"
+    ;;
+
+  stats)
+    cur_mode="$(cat "$STATE_DIR/mode" 2>/dev/null)"
+    cur_cool="$(cat "$STATE_DIR/cooling" 2>/dev/null)"
+    printf 'cpu=%s gpu=%s temp=%s mode=%s cooling=%s\n' \
+      "$(read_cpu_pct)" "$(read_gpu_pct)" "$(read_temp_c)" \
+      "${cur_mode:-$DEFAULT_MODE}" "${cur_cool:-0}"
+    ;;
+
+  status)
+    echo "=== Banana Booster Status ==="
+    echo "Mode       : $(cat "$STATE_DIR/mode" 2>/dev/null || echo "$DEFAULT_MODE")"
+    echo "Cooling    : $(cat "$STATE_DIR/cooling" 2>/dev/null || echo 0)"
+    echo "SELinux    : $(getenforce 2>/dev/null || echo unknown)"
+    echo "CPU Load   : $(read_cpu_pct)%"
+    echo "GPU Load   : $(read_gpu_pct)%"
+    echo "Suhu       : $(read_temp_c)C"
+    for p in /sys/devices/system/cpu/cpufreq/policy*; do
+      [ -d "$p" ] || continue
+      echo "Policy     : $(basename "$p") gov=$(cat "$p/scaling_governor" 2>/dev/null) cur=$(cat "$p/scaling_cur_freq" 2>/dev/null) max=$(cat "$p/scaling_max_freq" 2>/dev/null)"
+    done
+    gdir="$(find_gpu_devfreq)"
+    echo "GPU Node   : ${gdir:-tidak ditemukan}"
+    echo "Thermal    : $(find_thermal_zone)"
+    ;;
+
+  set)
+    set_adv "$1" "${2:-0}"
+    ;;
+
+  get)
+    cat "$STATE_DIR/adv_$1" 2>/dev/null || echo "0"
+    ;;
+
+  game)
+    sub="$1"
+    if [ "$sub" = "start" ]; then
+      cur_mode="$(cat "$STATE_DIR/mode" 2>/dev/null)"
+      [ -n "$cur_mode" ] && printf '%s' "$cur_mode" > "$STATE_DIR/base_mode"
+      apply_mode "${2:-turbo}"
+    elif [ "$sub" = "stop" ]; then
+      base_mode="$(cat "$STATE_DIR/base_mode" 2>/dev/null)"
+      [ -n "$base_mode" ] && apply_mode "$base_mode"
+    fi
+    ;;
+
+  float)
+    pkg="$1"
+    [ -z "$pkg" ] && exit 1
+    settings put global enable_freeform_support 1 >/dev/null 2>&1
+    settings put global force_resizable_activities 1 >/dev/null 2>&1
+    comp="$(cmd package resolve-activity --brief "$pkg" 2>/dev/null | tail -n 1)"
+    if [ -n "$comp" ]; then
+      am start --windowingMode 5 -n "$comp" >/dev/null 2>&1 || monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+    fi
+    ;;
+
+  *)
+    echo "Pemakaian: bbctl {profile|cool|clearram|stats|status|set|get|game|float}"
+    exit 1
+    ;;
+esac

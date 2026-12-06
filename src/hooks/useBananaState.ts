@@ -74,6 +74,7 @@ export function useBananaState() {
   const [activeGamePkg, setActiveGamePkg] = useState<string>(DEFAULT_GAMES[0]);
   const [noteBanner, setNoteBanner] = useState<string>('');
   const [coolingUntil, setCoolingUntil] = useState<number>(0);
+  const [coolingSec, setCoolingSec] = useState<number>(0);
 
   // Music player state
   const [trackIndex, setTrackIndex] = useState<number>(0);
@@ -94,6 +95,7 @@ export function useBananaState() {
 
   const noteTimerRef = useRef<number | null>(null);
   const lastAutoCoolRef = useRef<number>(0);
+  const tempRef = useRef<number>(initialProfile.temp);
 
   useEffect(() => {
     try {
@@ -126,29 +128,35 @@ export function useBananaState() {
     const id = window.setInterval(() => {
       const p = PROFILES[prefs.mode];
       const a = prefs.adv;
-      const isCooling = Date.now() < coolingUntil;
+      const now = Date.now();
+      const remSec = Math.max(0, Math.ceil((coolingUntil - now) / 1000));
+      setCoolingSec(remSec);
+      const isCooling = remSec > 0;
       const tempTarget = isCooling ? Math.max(42, p.temp - 10) : p.temp + (a.thermal ? 3 : 0);
       const pingTarget = a.net ? 18 : 34;
 
       const step = (cur: number, t: number, k: number, n: number, lo: number, hi: number) =>
         Math.min(hi, Math.max(lo, cur + (t - cur) * k + (Math.random() - 0.5) * n));
 
+      // Pengaman suhu otomatis dari OverlayService.kt
+      if (
+        inGame &&
+        prefs.serviceEnabled &&
+        a.thermal &&
+        tempRef.current >= prefs.cfg.thermalLimit &&
+        now - lastAutoCoolRef.current > 300_000
+      ) {
+        lastAutoCoolRef.current = now;
+        setCoolingUntil(now + 120_000);
+        setCoolingSec(120);
+        showBanner(`Suhu nyentuh ${prefs.cfg.thermalLimit}°C — pendinginan otomatis nyala`);
+      }
+
       setTelemetry((prev) => {
         const dip = Math.random() < (a.thermal ? 0.03 : 0.06) ? -p.fps * 0.25 : 0;
         const fps = step(prev.fps, p.fps, 0.25, 14, 20, 240) + dip;
         const temp = step(prev.temp, tempTarget, 0.1, 1.2, 35, 95);
-
-        // Pengaman suhu otomatis dari OverlayService.kt
-        const now = Date.now();
-        if (
-          inGame &&
-          a.thermal &&
-          temp >= prefs.cfg.thermalLimit &&
-          now - lastAutoCoolRef.current > 300_000
-        ) {
-          lastAutoCoolRef.current = now;
-          setCoolingUntil(now + 120_000);
-        }
+        tempRef.current = temp;
 
         return {
           fps,
@@ -178,7 +186,17 @@ export function useBananaState() {
     }, 600);
 
     return () => window.clearInterval(id);
-  }, [prefs.mode, prefs.adv, prefs.cfg.thermalLimit, musicPlaying, trackIndex, coolingUntil, inGame]);
+  }, [
+    prefs.mode,
+    prefs.adv,
+    prefs.cfg.thermalLimit,
+    prefs.serviceEnabled,
+    musicPlaying,
+    trackIndex,
+    coolingUntil,
+    inGame,
+    showBanner,
+  ]);
 
   const setServiceEnabled = useCallback((enabled: boolean) => {
     setPrefs((prev) => ({ ...prev, serviceEnabled: enabled }));
@@ -187,31 +205,71 @@ export function useBananaState() {
   const setMode = useCallback(
     (mode: ModeId) => {
       setPrefs((prev) => ({ ...prev, mode }));
-      showBanner(`Mode ${PROFILES[mode].title} diterapkan`);
+      showBanner(`Mode ${PROFILES[mode].title} udah aktif`);
     },
     [showBanner]
   );
 
   const triggerCool = useCallback(() => {
-    setCoolingUntil(Date.now() + 120_000);
-    showBanner('Mendinginkan perangkat… 2 menit');
-  }, [showBanner]);
+    if (coolingUntil > Date.now()) {
+      lastAutoCoolRef.current = Date.now();
+      setCoolingUntil(0);
+      setCoolingSec(0);
+      showBanner('Mode pendinginan dimatikan');
+    } else {
+      setCoolingUntil(Date.now() + 120_000);
+      setCoolingSec(120);
+      showBanner('Lagi dinginin HP… 2 menit');
+    }
+  }, [coolingUntil, showBanner]);
 
   const triggerClearRam = useCallback(() => {
-    showBanner('RAM dibersihkan · 2,1 GB bebas');
+    setTelemetry((prev) => ({
+      ...prev,
+      cpu: Math.max(8, prev.cpu - 12),
+    }));
+    showBanner('RAM udah lega · 2,1 GB bebas');
   }, [showBanner]);
 
   const triggerBoost = useCallback(() => {
     setTelemetry((prev) => ({
       ...prev,
       fps: Math.min(240, PROFILES[prefs.mode].fps + 6),
+      cpu: Math.max(10, prev.cpu - 6),
       ping: prefs.adv.net ? 14 : 24,
     }));
-    showBanner(`Boost ${PROFILES[prefs.mode].name} aktif`);
+    showBanner(`Boost ${PROFILES[prefs.mode].name} gas!`);
     if (prefs.cfg.auto) {
       setPanelOpen(false);
     }
   }, [prefs.mode, prefs.adv.net, prefs.cfg.auto, showBanner]);
+
+  const handleSetInGame = useCallback(
+    (nextInGame: boolean) => {
+      setInGame(nextInGame);
+      if (
+        nextInGame &&
+        prefs.serviceEnabled &&
+        prefs.adv.ram &&
+        prefs.games.includes(activeGamePkg)
+      ) {
+        setTelemetry((prev) => ({ ...prev, cpu: Math.max(8, prev.cpu - 10) }));
+        showBanner('Auto Bersihkan RAM jalan · 1,8 GB bebas');
+      }
+    },
+    [prefs.serviceEnabled, prefs.adv.ram, prefs.games, activeGamePkg, showBanner]
+  );
+
+  const handleSelectActiveGame = useCallback(
+    (pkg: string) => {
+      setActiveGamePkg(pkg);
+      if (inGame && prefs.serviceEnabled && prefs.adv.ram && prefs.games.includes(pkg)) {
+        setTelemetry((prev) => ({ ...prev, cpu: Math.max(8, prev.cpu - 10) }));
+        showBanner('Auto Bersihkan RAM jalan · 1,8 GB bebas');
+      }
+    },
+    [inGame, prefs.serviceEnabled, prefs.adv.ram, prefs.games, showBanner]
+  );
 
   const patchCfg = useCallback((patch: Partial<SidebarConfig>) => {
     setPrefs((prev) => ({
@@ -229,7 +287,8 @@ export function useBananaState() {
       ...prev,
       cfg: DEFAULT_CFG,
     }));
-  }, []);
+    showBanner('Tampilan sidebar balik ke setelan awal');
+  }, [showBanner]);
 
   const toggleAdv = useCallback((key: AdvKey) => {
     setPrefs((prev) => ({
@@ -241,16 +300,24 @@ export function useBananaState() {
     }));
   }, []);
 
-  const setGames = useCallback((games: string[]) => {
-    setPrefs((prev) => ({ ...prev, games }));
-    if (games.length > 0 && !games.includes(activeGamePkg)) {
-      setActiveGamePkg(games[0]);
-    }
-  }, [activeGamePkg]);
+  const setGames = useCallback(
+    (games: string[]) => {
+      setPrefs((prev) => ({ ...prev, games }));
+      if (games.length > 0 && !games.includes(activeGamePkg)) {
+        setActiveGamePkg(games[0]);
+      }
+      showBanner(`Daftar game disimpan (${games.length} game)`);
+    },
+    [activeGamePkg, showBanner]
+  );
 
-  const setFloatApps = useCallback((floatApps: string[]) => {
-    setPrefs((prev) => ({ ...prev, floatApps }));
-  }, []);
+  const setFloatApps = useCallback(
+    (floatApps: string[]) => {
+      setPrefs((prev) => ({ ...prev, floatApps }));
+      showBanner(`App mengambang disimpan (${floatApps.length} app)`);
+    },
+    [showBanner]
+  );
 
   const setNotes = useCallback((notes: string) => {
     setPrefs((prev) => ({ ...prev, notes }));
@@ -284,6 +351,14 @@ export function useBananaState() {
     setMusicPos(0);
   }, []);
 
+  const seekMusic = useCallback(
+    (sec: number) => {
+      const dur = TRACKS[trackIndex].dur;
+      setMusicPos(Math.max(0, Math.min(dur, sec)));
+    },
+    [trackIndex]
+  );
+
   // Ensure activeTab is always visible when tabs are toggled
   const resolvedTab: TabId =
     activeTab === 'side' || prefs.cfg.tabs[activeTab]
@@ -293,6 +368,7 @@ export function useBananaState() {
   return {
     prefs,
     telemetry,
+    coolingSec,
     panelOpen,
     setPanelOpen,
     activeTab: resolvedTab,
@@ -303,9 +379,9 @@ export function useBananaState() {
     editApps,
     setEditApps,
     inGame,
-    setInGame,
+    setInGame: handleSetInGame,
     activeGamePkg,
-    setActiveGamePkg,
+    setActiveGamePkg: handleSelectActiveGame,
     noteBanner,
     showBanner,
     trackIndex,
@@ -315,6 +391,7 @@ export function useBananaState() {
     toggleMusicPlay,
     nextTrack,
     prevTrack,
+    seekMusic,
     setServiceEnabled,
     setMode,
     triggerCool,

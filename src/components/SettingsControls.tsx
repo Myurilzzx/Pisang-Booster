@@ -18,27 +18,31 @@ export function SettingsControls({
   includeAlwaysShow = false,
 }: SettingsControlsProps) {
   const acc = cfg.acc;
-  const rowHeight = compact ? 40 : 48;
-  const fontSize = compact ? 12 : 14;
-  const btnHeight = compact ? 28 : 32;
-  const btnMinW = compact ? 40 : 48;
-  const btnFontSize = compact ? 11 : 13;
-  const swatchSize = compact ? 22 : 26;
-  const stepBtnSize = compact ? 28 : 32;
-  const stepFontSize = compact ? 16 : 18;
+  const rowHeight = compact ? 33 : 48;
+  const fontSize = compact ? 10 : 14;
+  const btnHeight = compact ? 22 : 32;
+  const btnMinW = compact ? 0 : 48;
+  const btnFontSize = compact ? 8 : 13;
+  const swatchSize = compact ? 14 : 26;
+  const stepBtnSize = compact ? 20 : 32;
+  const stepFontSize = compact ? 12.5 : 18;
+  const switchW = compact ? 30 : 40;
+  const switchH = compact ? 18 : 24;
+  const thumbSize = compact ? 12 : 18;
+  const thumbTravel = compact ? 12 : 16;
 
   const rowStyle: React.CSSProperties = {
     flex: 'none',
     minHeight: rowHeight,
-    borderRadius: 18,
+    borderRadius: compact ? 11 : 18,
     background: PALETTE.CARD,
-    padding: '0 12px',
+    padding: compact ? '0 8px' : '0 12px',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: compact ? 4 : 8,
     fontSize,
-    fontWeight: 600,
+    fontWeight: 700,
     color: PALETTE.TEXT,
     boxShadow: PALETTE.SHADOW,
   };
@@ -52,13 +56,14 @@ export function SettingsControls({
       style={{
         minWidth: btnMinW,
         height: btnHeight,
-        padding: compact ? '0 8px' : '0 12px',
+        padding: compact ? '0 5px' : '0 12px',
         border: 0,
-        borderRadius: 12,
+        borderRadius: compact ? 7 : 12,
         background: on ? acc : PALETTE.CHIP,
         color: on ? PALETTE.TEXT : PALETTE.SUB,
         fontSize: btnFontSize,
-        fontWeight: 600,
+        fontWeight: 700,
+        whiteSpace: 'nowrap',
         cursor: 'pointer',
       }}
     >
@@ -74,7 +79,7 @@ export function SettingsControls({
   ) => (
     <div style={rowStyle}>
       <span>{label}</span>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: compact ? 3 : 6 }}>
         <button
           type="button"
           onClick={onDec}
@@ -83,18 +88,24 @@ export function SettingsControls({
             width: stepBtnSize,
             height: stepBtnSize,
             border: 0,
-            borderRadius: 12,
+            borderRadius: compact ? 7 : 12,
             background: PALETTE.TRACK_OFF,
             color: PALETTE.TEXT,
             fontSize: stepFontSize,
-            fontWeight: 600,
+            fontWeight: 700,
             cursor: 'pointer',
             padding: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
           }}
         >
           −
         </button>
-        <span style={{ minWidth: 44, textAlign: 'center', fontSize, fontWeight: 600 }}>
+        <span
+          className="bb-num"
+          style={{ minWidth: compact ? 34 : 44, textAlign: 'center', fontSize, fontWeight: 700 }}
+        >
           {text}
         </span>
         <button
@@ -105,13 +116,16 @@ export function SettingsControls({
             width: stepBtnSize,
             height: stepBtnSize,
             border: 0,
-            borderRadius: 12,
+            borderRadius: compact ? 7 : 12,
             background: PALETTE.TRACK_OFF,
             color: PALETTE.TEXT,
             fontSize: stepFontSize,
-            fontWeight: 600,
+            fontWeight: 700,
             cursor: 'pointer',
             padding: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
           }}
         >
           +
@@ -138,23 +152,25 @@ export function SettingsControls({
       <span
         style={{
           flex: 'none',
-          width: 40,
-          height: 24,
+          width: switchW,
+          height: switchH,
           borderRadius: 18,
           background: checked ? acc : PALETTE.BORDER,
           padding: 3,
           display: 'flex',
-          justifyContent: checked ? 'flex-end' : 'flex-start',
-          transition: 'background 0.15s',
+          alignItems: 'center',
+          transition: 'background-color 180ms ease',
         }}
       >
         <span
           style={{
-            width: 18,
-            height: 18,
+            width: thumbSize,
+            height: thumbSize,
             borderRadius: 14,
             background: '#FFFFFF',
             boxShadow: '0 1px 3px rgba(60,40,10,.3)',
+            transform: `translateX(${checked ? thumbTravel : 0}px)`,
+            transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         />
       </span>
@@ -172,23 +188,23 @@ export function SettingsControls({
     <>
       <div style={rowStyle}>
         <span>Posisi</span>
-        <div style={{ display: 'flex', gap: 4 }}>
+        <div style={{ display: 'flex', gap: compact ? 3 : 4 }}>
           {optBtn(cfg.side === 'kiri', 'KIRI', () => onPatch({ side: 'kiri' }), 'kiri')}
           {optBtn(cfg.side === 'kanan', 'KANAN', () => onPatch({ side: 'kanan' }), 'kanan')}
         </div>
       </div>
 
       <div style={rowStyle}>
-        <span>Tinggi</span>
-        <div style={{ display: 'flex', gap: 4 }}>
+        <span>Letak</span>
+        <div style={{ display: 'flex', gap: compact ? 2 : 4 }}>
           {(['ATAS', 'TENGAH', 'BAWAH'] as const).map((l, i) =>
-            optBtn(cfg.y === i, l, () => onPatch({ y: i as 0 | 1 | 2 }), l)
+            optBtn(cfg.y === i && cfg.handleYRatio == null, l, () => onPatch({ y: i as 0 | 1 | 2, handleYRatio: null }), l)
           )}
         </div>
       </div>
 
       {stepper(
-        'Transparansi',
+        'Transparan',
         `${cfg.alpha}%`,
         () => onPatch({ alpha: Math.max(30, cfg.alpha - 10) }),
         () => onPatch({ alpha: Math.min(100, cfg.alpha + 10) })
@@ -197,7 +213,7 @@ export function SettingsControls({
       {stepper(
         'Ukuran',
         `${cfg.size}%`,
-        () => onPatch({ size: Math.max(70, cfg.size - 10) }),
+        () => onPatch({ size: Math.max(60, cfg.size - 10) }),
         () => onPatch({ size: Math.min(100, cfg.size + 10) })
       )}
 
@@ -209,15 +225,15 @@ export function SettingsControls({
       )}
 
       {stepper(
-        'Batas suhu',
+        'Batas Panas',
         `${cfg.thermalLimit}°C`,
         () => onPatch({ thermalLimit: Math.max(55, cfg.thermalLimit - 5) }),
         () => onPatch({ thermalLimit: Math.min(95, cfg.thermalLimit + 5) })
       )}
 
       <div style={rowStyle}>
-        <span>Warna aksen</span>
-        <div style={{ display: 'flex', gap: compact ? 6 : 8 }}>
+        <span>{compact ? 'Aksen' : 'Warna Aksen'}</span>
+        <div style={{ display: 'flex', gap: compact ? 5 : 8 }}>
           {SWATCHES.map((sw) => (
             <button
               key={sw.name}
@@ -234,7 +250,9 @@ export function SettingsControls({
                 background: sw.color,
                 boxShadow:
                   cfg.acc === sw.color
-                    ? '0 0 0 2px #FBF6E8, 0 0 0 4px #3A2B16'
+                    ? compact
+                      ? '0 0 0 1.5px #FBF6E8, 0 0 0 3px #3A2B16'
+                      : '0 0 0 2px #FBF6E8, 0 0 0 4px #3A2B16'
                     : 'none',
                 cursor: 'pointer',
               }}
@@ -245,7 +263,7 @@ export function SettingsControls({
 
       <div style={rowStyle}>
         <span>Tab</span>
-        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+        <div style={{ display: 'flex', gap: compact ? 2 : 4, flexWrap: compact ? 'nowrap' : 'wrap', justifyContent: 'flex-end' }}>
           {tabItems.map(({ key, label }) =>
             optBtn(
               cfg.tabs[key],
@@ -257,10 +275,10 @@ export function SettingsControls({
         </div>
       </div>
 
-      {switchRow('Ciutkan otomatis', cfg.auto, () => onPatch({ auto: !cfg.auto }))}
+      {switchRow('Tutup Otomatis', cfg.auto, () => onPatch({ auto: !cfg.auto }))}
 
       {includeAlwaysShow &&
-        switchRow('Selalu tampil', cfg.alwaysShow, () =>
+        switchRow('Selalu Muncul', cfg.alwaysShow, () =>
           onPatch({ alwaysShow: !cfg.alwaysShow })
         )}
 
@@ -272,17 +290,17 @@ export function SettingsControls({
           width: '100%',
           minHeight: rowHeight,
           border: 0,
-          borderRadius: 18,
+          borderRadius: compact ? 11 : 18,
           background: 'transparent',
           boxShadow: `inset 0 0 0 1.5px ${PALETTE.BORDER}`,
           color: PALETTE.ORANGE,
           fontSize,
-          fontWeight: 600,
+          fontWeight: 700,
           letterSpacing: '0.04em',
           cursor: 'pointer',
         }}
       >
-        ATUR ULANG
+        RESET KE AWAL
       </button>
     </>
   );
