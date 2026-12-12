@@ -17,12 +17,17 @@ object Root {
 
     private fun ensureShell(): Boolean {
         if (proc != null && writer != null && reader != null) {
-            return try {
+            val alive = try {
                 proc!!.exitValue()
                 false
             } catch (_: IllegalThreadStateException) {
                 true
             }
+            if (alive) return true
+            try { proc?.destroy() } catch (_: Throwable) {}
+            proc = null
+            writer = null
+            reader = null
         }
         return try {
             val p = ProcessBuilder("su").redirectErrorStream(true).start()

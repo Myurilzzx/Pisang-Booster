@@ -28,6 +28,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.text.TextUtils
 import android.view.Choreographer
 import android.view.Display
@@ -45,6 +46,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import com.banana.booster.core.CrashGuard
 import com.banana.booster.core.Prefs
 import com.banana.booster.core.Root
 import com.banana.booster.ui.BananaLogoView
@@ -173,21 +175,32 @@ class OverlayService : Service() {
         }
     }
 
+    private var serviceReady = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        CrashGuard.install(this)
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        startAsForeground()
+        if (!startAsForeground()) {
+            Prefs.setServiceEnabled(this, false)
+            stopSelf()
+            return
+        }
+        serviceReady = true
 
         val filter = IntentFilter(Prefs.ACTION_PREFS_CHANGED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(prefsReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(prefsReceiver, filter)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(prefsReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(prefsReceiver, filter)
+            }
+            prefsRegistered = true
+        } catch (_: Throwable) {
         }
-        prefsRegistered = true
 
         Root.checkRootAsync { ok ->
             hasRootCached = ok
@@ -197,21 +210,34 @@ class OverlayService : Service() {
             }
         }
 
-        createEdgeHandle()
-        createPill()
         handler.post(statsTicker)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!serviceReady) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent == null && !Prefs.isServiceEnabled(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            Prefs.setServiceEnabled(this, false)
+            Toast.makeText(this, "Izin tampil di atas aplikasi belum aktif", Toast.LENGTH_SHORT).show()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         refreshOverlayLayout()
         return START_STICKY
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        handler.removeCallbacks(statsTicker)
-        handler.removeCallbacks(handleMinimizeRunnable)
-        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        serviceReady = false
+        handler.removeCallbacksAndMessages(null)
+        try { Choreographer.getInstance().removeFrameCallback(frameCallback) } catch (_: Throwable) {}
+        try { netExec.shutdownNow() } catch (_: Throwable) {}
         if (prefsRegistered) {
             try {
                 unregisterReceiver(prefsReceiver)
@@ -224,31 +250,36 @@ class OverlayService : Service() {
         removeViewSafe(pillView)
     }
 
-    private fun startAsForeground() {
-        val channelId = "banana_booster_overlay"
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(channelId, "Banana Booster Sidebar", NotificationManager.IMPORTANCE_LOW)
-            nm.createNotificationChannel(ch)
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        val notif = Notification.Builder(this, channelId)
-            .setContentTitle("Banana Booster aktif")
-            .setContentText("Ketuk untuk buka setelan")
-            .setSmallIcon(R.drawable.ic_stat_banana)
-            .setContentIntent(pi)
-            .setOngoing(true)
-            .build()
+    private fun startAsForeground(): Boolean {
+        return try {
+            val channelId = "banana_booster_overlay"
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(channelId, "Banana Booster Sidebar", NotificationManager.IMPORTANCE_LOW)
+                nm.createNotificationChannel(ch)
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                0,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = Notification.Builder(this, channelId)
+                .setContentTitle("Banana Booster aktif")
+                .setContentText("Ketuk untuk buka setelan")
+                .setSmallIcon(R.drawable.ic_stat_banana)
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .build()
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(1, notif)
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(1, notif)
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -466,17 +497,30 @@ class OverlayService : Service() {
             }
         }
 
+        if (!Settings.canDrawOverlays(this)) return
         handleView = root
         handleFullPill = fullPill
         handleSlimBar = slimBar
         handleLp = lp
-        wm.addView(root, lp)
+        try {
+            wm.addView(root, lp)
+        } catch (t: Throwable) {
+            handleView = null
+            handleFullPill = null
+            handleSlimBar = null
+            handleLp = null
+            Prefs.setServiceEnabled(this, false)
+            Toast.makeText(this, "Gagal pasang overlay: aktifkan izin jendela mengambang", Toast.LENGTH_LONG).show()
+            stopSelf()
+            return
+        }
         updateHandleVisibility()
         setHandleMinimized(false, animate = false)
         scheduleHandleMinimize(3200L)
     }
 
     private fun createPill() {
+        if (!Settings.canDrawOverlays(this)) return
         val tv = TextView(this).apply {
             textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
@@ -497,7 +541,13 @@ class OverlayService : Service() {
         }
         pillView = tv
         pillLp = lp
-        wm.addView(tv, lp)
+        try {
+            wm.addView(tv, lp)
+        } catch (_: Throwable) {
+            pillView = null
+            pillLp = null
+            return
+        }
         updatePillText()
     }
 
@@ -526,7 +576,7 @@ class OverlayService : Service() {
     }
 
     private fun openPanel() {
-        if (panelOpen) return
+        if (panelOpen || !Settings.canDrawOverlays(this)) return
         panelOpen = true
         handler.removeCallbacks(handleMinimizeRunnable)
         editAppsMode = false
@@ -537,8 +587,11 @@ class OverlayService : Service() {
 
         lastFrameWindowNs = 0L
         frameCounter = 0
-        Choreographer.getInstance().removeFrameCallback(frameCallback)
-        Choreographer.getInstance().postFrameCallback(frameCallback)
+        try {
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        } catch (_: Throwable) {
+        }
 
         val scale = computePanelScale()
         val w = dp(baseW * scale)
@@ -566,7 +619,18 @@ class OverlayService : Service() {
         panelView = container
         panelLp = lp
         renderPanelContents(container, scale)
-        wm.addView(container, lp)
+        try {
+            wm.addView(container, lp)
+        } catch (_: Throwable) {
+            panelOpen = false
+            panelView = null
+            panelLp = null
+            try { Choreographer.getInstance().removeFrameCallback(frameCallback) } catch (_: Throwable) {}
+            updateHandleVisibility()
+            updatePillText()
+            Toast.makeText(this, "Tidak bisa menampilkan sidebar (cek izin overlay ROM)", Toast.LENGTH_SHORT).show()
+            return
+        }
 
         container.animate()
             .alpha(Prefs.getAlpha(this) / 100f)
@@ -991,7 +1055,8 @@ class OverlayService : Service() {
         val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Tidak ada pemutar aktif"
         val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "Putar lagu di app favoritmu"
         val isPlaying = controller?.playbackState?.state == PlaybackState.STATE_PLAYING
-        val dur = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: 100_000L
+        val dur = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: 100_000L)
+            .coerceIn(1000L, Int.MAX_VALUE.toLong())
         val pos = controller?.playbackState?.position?.coerceIn(0L, dur) ?: 0L
         musicTrackKey = "$title|$artist|$dur"
         musicPlayingState = isPlaying
@@ -1152,11 +1217,11 @@ class OverlayService : Service() {
 
     private fun findActiveMediaController(): MediaController? {
         return try {
-            val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return null
             val comp = ComponentName(this, MediaListenerService::class.java)
             val sessions = msm.getActiveSessions(comp)
             sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: sessions.firstOrNull()
-        } catch (_: SecurityException) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -1347,11 +1412,15 @@ class OverlayService : Service() {
             val current = Prefs.getFloatApps(this).toMutableList()
             val pm = packageManager
             val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val pool = pm.queryIntentActivities(launcher, 0)
-                .map { it.activityInfo.packageName }
-                .distinct()
-                .filter { it != packageName }
-                .sortedBy { resolveAppMeta(it).first.lowercase() }
+            val pool = try {
+                pm.queryIntentActivities(launcher, 0)
+                    .mapNotNull { it.activityInfo?.packageName }
+                    .distinct()
+                    .filter { it != packageName }
+                    .sortedBy { resolveAppMeta(it).first.lowercase() }
+            } catch (_: Throwable) {
+                emptyList()
+            }
 
             pool.forEach { id ->
                 val (label, icon, builtIn) = resolveAppMeta(id)
@@ -1801,17 +1870,21 @@ class OverlayService : Service() {
     }
 
     private fun pollPingAsync() {
-        netExec.execute {
-            val measured = try {
-                val t0 = System.nanoTime()
-                Socket().use { sock ->
-                    sock.connect(InetSocketAddress("1.1.1.1", 53), 900)
+        if (netExec.isShutdown) return
+        try {
+            netExec.execute {
+                val measured = try {
+                    val t0 = System.nanoTime()
+                    Socket().use { sock ->
+                        sock.connect(InetSocketAddress("1.1.1.1", 53), 900)
+                    }
+                    ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceIn(2, 999)
+                } catch (_: Throwable) {
+                    -1
                 }
-                ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceIn(2, 999)
-            } catch (_: Throwable) {
-                -1
+                handler.post { statPing = measured }
             }
-            statPing = measured
+        } catch (_: Throwable) {
         }
     }
 
@@ -1860,6 +1933,9 @@ class OverlayService : Service() {
 
     private fun pollStatsAndRefresh() {
         Root.bbctl("stats") { out ->
+            var parsedCpu: Int? = null
+            var parsedGpu: Int? = null
+            var parsedTemp: Int? = null
             var probedFps = 0
             val parts = out.trim().split(' ')
             parts.forEach { kv ->
@@ -1868,45 +1944,48 @@ class OverlayService : Service() {
                     val k = kv.substring(0, eq)
                     val v = kv.substring(eq + 1)
                     when (k) {
-                        "cpu" -> v.toIntOrNull()?.let { statCpu = it }
-                        "gpu" -> v.toIntOrNull()?.let { statGpu = it }
-                        "temp" -> v.toIntOrNull()?.let { statTemp = it }
+                        "cpu" -> parsedCpu = v.toIntOrNull()
+                        "gpu" -> parsedGpu = v.toIntOrNull()
+                        "temp" -> parsedTemp = v.toIntOrNull()
                         "fps" -> v.toIntOrNull()?.let { probedFps = it }
                     }
                 }
             }
-            val nextFps = when {
-                probedFps in 10..240 -> probedFps
-                panelOpen && measuredDisplayFps in 20..144 -> measuredDisplayFps
-                else -> getRefreshRateFallback()
-            }
-            statFps = nextFps
-            fpsHistory.add(nextFps)
-            while (fpsHistory.size > 20) fpsHistory.removeAt(0)
 
-            val thermalOn = Prefs.isAdvEnabled(this, "thermal", true)
-            val thermalLimit = Prefs.getThermalLimit(this)
-            if (thermalOn) {
-                if (!thermalSafetyThrottled && statTemp >= thermalLimit) {
-                    thermalSafetyThrottled = true
-                    Root.bbctl("set thermal_pause 1")
-                    handler.post {
+            handler.post {
+                if (!serviceReady) return@post
+                parsedCpu?.let { statCpu = it }
+                parsedGpu?.let { statGpu = it }
+                parsedTemp?.let { statTemp = it }
+                val nextFps = when {
+                    probedFps in 10..240 -> probedFps
+                    panelOpen && measuredDisplayFps in 20..144 -> measuredDisplayFps
+                    else -> getRefreshRateFallback()
+                }
+                statFps = nextFps
+                fpsHistory.add(nextFps)
+                while (fpsHistory.size > 20) fpsHistory.removeAt(0)
+
+                val thermalOn = Prefs.isAdvEnabled(this@OverlayService, "thermal", true)
+                val thermalLimit = Prefs.getThermalLimit(this@OverlayService)
+                if (thermalOn) {
+                    if (!thermalSafetyThrottled && statTemp >= thermalLimit) {
+                        thermalSafetyThrottled = true
+                        Root.bbctl("set thermal_pause 1")
                         Toast.makeText(
                             this@OverlayService,
                             "Suhu ${statTemp}°C menyentuh limit Thermal+ (${thermalLimit}°C)",
                             Toast.LENGTH_SHORT
                         ).show()
+                    } else if (thermalSafetyThrottled && statTemp <= thermalLimit - 5) {
+                        thermalSafetyThrottled = false
+                        Root.bbctl("set thermal_limit $thermalLimit")
+                        Root.bbctl("set thermal_resume 1")
                     }
-                } else if (thermalSafetyThrottled && statTemp <= thermalLimit - 5) {
+                } else {
                     thermalSafetyThrottled = false
-                    Root.bbctl("set thermal_limit $thermalLimit")
-                    Root.bbctl("set thermal_resume 1")
                 }
-            } else {
-                thermalSafetyThrottled = false
-            }
 
-            handler.post {
                 updatePillText()
                 val pv = panelView
                 if (panelOpen && pv != null) {
@@ -1917,7 +1996,8 @@ class OverlayService : Service() {
                         val m = c?.metadata
                         val t = m?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Tidak ada pemutar aktif"
                         val a = m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "Putar lagu di app favoritmu"
-                        val d = m?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: 100_000L
+                        val d = (m?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: 100_000L)
+                            .coerceIn(1000L, Int.MAX_VALUE.toLong())
                         val p = c?.playbackState?.position?.coerceIn(0L, d) ?: 0L
                         val pl = c?.playbackState?.state == PlaybackState.STATE_PLAYING
                         val key = "$t|$a|$d"
@@ -1934,12 +2014,16 @@ class OverlayService : Service() {
     }
 
     private fun refreshOverlayLayout() {
+        if (!Settings.canDrawOverlays(this)) return
         handler.removeCallbacks(handleMinimizeRunnable)
         removeViewSafe(handleView)
         handleView = null
         handleFullPill = null
         handleSlimBar = null
         createEdgeHandle()
+        if (pillView == null) {
+            createPill()
+        }
         val pv = panelView
         if (panelOpen && pv != null) {
             val s = computePanelScale()

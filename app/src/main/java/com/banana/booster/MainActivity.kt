@@ -31,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.banana.booster.core.CrashGuard
 import com.banana.booster.core.Prefs
 import com.banana.booster.core.Root
 import com.banana.booster.ui.BananaLogoView
@@ -86,19 +87,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        window.statusBarColor = bgColor
-        window.navigationBarColor = bgColor
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.insetsController?.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            )
-        } else {
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-        }
+        CrashGuard.install(this)
 
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -134,9 +123,27 @@ class MainActivity : Activity() {
 
         setContentView(scrollView)
 
+        try {
+            window.statusBarColor = bgColor
+            window.navigationBarColor = bgColor
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.insetsController?.setSystemBarsAppearance(
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                )
+            } else {
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            }
+        } catch (_: Throwable) {
+        }
+
         Root.checkRootAsync { ok ->
             hasRoot = ok
-            handler.post { render() }
+            handler.post {
+                if (!isFinishing && !isDestroyed) render()
+            }
         }
         render()
     }
@@ -154,7 +161,9 @@ class MainActivity : Activity() {
         super.onResume()
         Root.checkRootAsync { ok ->
             hasRoot = ok
-            handler.post { render() }
+            handler.post {
+                if (!isFinishing && !isDestroyed) render()
+            }
         }
         handler.removeCallbacks(ticker)
         handler.post(ticker)
@@ -189,24 +198,43 @@ class MainActivity : Activity() {
         if (!currentlyOn) {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Beri izin tampil di atas aplikasi lain dulu", Toast.LENGTH_SHORT).show()
-                startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
+                try {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
                     )
-                )
+                } catch (_: Throwable) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                    } catch (_: Throwable) {
+                    }
+                }
                 return
             }
             Prefs.setServiceEnabled(this, true)
             val svc = Intent(this, OverlayService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(svc)
-            } else {
-                startService(svc)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svc)
+                } else {
+                    startService(svc)
+                }
+            } catch (t: Throwable) {
+                Prefs.setServiceEnabled(this, false)
+                Toast.makeText(
+                    this,
+                    "Gagal menyalakan sidebar: ${t.javaClass.simpleName}",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         } else {
             Prefs.setServiceEnabled(this, false)
-            stopService(Intent(this, OverlayService::class.java))
+            try {
+                stopService(Intent(this, OverlayService::class.java))
+            } catch (_: Throwable) {
+            }
         }
         render()
     }
@@ -242,18 +270,22 @@ class MainActivity : Activity() {
     )
 
     private fun loadInstalledLauncherApps(): List<PickerEntry> {
-        val pm = packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return pm.queryIntentActivities(intent, 0)
-            .distinctBy { it.activityInfo.packageName }
-            .filter { it.activityInfo.packageName != packageName }
-            .map { ri ->
-                val pkg = ri.activityInfo.packageName
-                val label = try { ri.loadLabel(pm).toString() } catch (_: Throwable) { pkg }
-                val icon = try { ri.loadIcon(pm) } catch (_: Throwable) { null }
-                PickerEntry(pkg, label, pkg, icon, null)
-            }
-            .sortedBy { it.label.lowercase() }
+        return try {
+            val pm = packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            pm.queryIntentActivities(intent, 0)
+                .filter { it.activityInfo?.packageName != null && it.activityInfo.packageName != packageName }
+                .distinctBy { it.activityInfo.packageName }
+                .map { ri ->
+                    val pkg = ri.activityInfo.packageName
+                    val label = try { ri.loadLabel(pm).toString() } catch (_: Throwable) { pkg }
+                    val icon = try { ri.loadIcon(pm) } catch (_: Throwable) { null }
+                    PickerEntry(pkg, label, pkg, icon, null)
+                }
+                .sortedBy { it.label.lowercase() }
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     private fun openGamesDialog() {
@@ -549,6 +581,40 @@ class MainActivity : Activity() {
         if (showingSidebarPage) {
             renderSidebarSettingsPage(acc)
             return
+        }
+
+        val lastCrash = CrashGuard.getLastCrash(this)
+        if (lastCrash != null) {
+            val crashBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = cardBg(0xFFFFF0EC.toInt(), 18, orangeColor, 1)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                addView(TextView(context).apply {
+                    text = "Terdeteksi Force Close sebelumnya:"
+                    textSize = 12.5f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(textColor)
+                })
+                addView(TextView(context).apply {
+                    text = lastCrash.lines().take(5).joinToString("\n")
+                    textSize = 10.5f
+                    setTextColor(subColor)
+                    setPadding(0, dp(4), 0, dp(8))
+                })
+                addView(TextView(context).apply {
+                    text = "Tutup Info"
+                    textSize = 11.5f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(textColor)
+                    background = rounded(acc, 10)
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    setOnClickListener {
+                        CrashGuard.clearLastCrash(this@MainActivity)
+                        render()
+                    }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            rootLayout.addView(crashBox, lpMatchWrap(bottom = 10))
         }
 
         // Status row
