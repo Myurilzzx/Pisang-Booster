@@ -329,7 +329,7 @@ class MainActivity : Activity() {
             textSize = 13f
             setTextColor(textColor)
             setHintTextColor(subColor)
-            singleLine = true
+            isSingleLine = true
             background = cardBg(cardColor, 12, cardBorderColor, 1)
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
