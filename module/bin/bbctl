@@ -1,6 +1,9 @@
 #!/system/bin/sh
 # Banana Booster Controller (bbctl) - Universal Root Tuning Script
-# Aman untuk Helio G99, G100, Dimensity, Snapdragon, Exynos, dan Unisoc.
+# Optimal untuk Helio G99, G100, Dimensity, Snapdragon, Exynos, dan Unisoc.
+
+PATH="/system/bin:/system/xbin:/vendor/bin:/sbin:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:$PATH"
+export PATH
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 MOD_DIR="$(dirname "$SCRIPT_DIR")"
@@ -116,7 +119,11 @@ pick_freq() {
 }
 
 find_gpu_devfreq() {
-  for d in /sys/class/devfreq/*mali* /sys/class/devfreq/*gpu* /sys/class/kgsl/kgsl-3d0/devfreq; do
+  for d in \
+    /sys/class/devfreq/*mali* \
+    /sys/class/devfreq/*gpu* \
+    /sys/class/misc/mali0/device/devfreq/* \
+    /sys/class/kgsl/kgsl-3d0/devfreq; do
     if [ -d "$d" ] && [ -e "$d/max_freq" ]; then
       printf '%s' "$d"
       return 0
@@ -125,24 +132,61 @@ find_gpu_devfreq() {
   return 1
 }
 
+is_valid_temp_raw() {
+  raw="$(printf '%s' "$1" | tr -d ' \t\r\n')"
+  case "$raw" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  if [ "$raw" -gt 1000 ] 2>/dev/null; then
+    c=$((raw / 1000))
+  else
+    c="$raw"
+  fi
+  [ "$c" -ge 15 ] && [ "$c" -le 130 ]
+}
+
 find_thermal_zone() {
   best=""
   for z in /sys/class/thermal/thermal_zone*; do
     [ -d "$z" ] || continue
+    [ -r "$z/temp" ] || continue
     t="$(cat "$z/type" 2>/dev/null | tr 'A-Z' 'a-z')"
     case "$t" in
-      *soc*|*mtktscpu*|*cpu*|*tsens*|*ap*)
-        if [ -r "$z/temp" ]; then
+      *soc_max*|*mtktscpu*|*cpu_big*|*soc*|*cpu*|*tsens*|*ap*)
+        raw="$(cat "$z/temp" 2>/dev/null)"
+        if is_valid_temp_raw "$raw"; then
           best="$z/temp"
           break
         fi
         ;;
     esac
   done
-  if [ -z "$best" ] && [ -r /sys/class/thermal/thermal_zone0/temp ]; then
-    best="/sys/class/thermal/thermal_zone0/temp"
+  if [ -z "$best" ]; then
+    for z in /sys/class/thermal/thermal_zone* /proc/mtktz/mtktscpu; do
+      tf="$z"
+      [ -d "$z" ] && tf="$z/temp"
+      [ -r "$tf" ] || continue
+      raw="$(cat "$tf" 2>/dev/null)"
+      if is_valid_temp_raw "$raw"; then
+        best="$tf"
+        break
+      fi
+    done
   fi
   printf '%s' "$best"
+}
+
+apply_mtk_tuning() {
+  is_boost="$1"
+  [ -w /sys/module/ged/parameters/gpu_dvfs_enable ] && printf '1' > /sys/module/ged/parameters/gpu_dvfs_enable 2>/dev/null
+  [ -w /sys/kernel/fpsgo/common/fpsgo_enable ] && printf '1' > /sys/kernel/fpsgo/common/fpsgo_enable 2>/dev/null
+  if [ "$is_boost" = "1" ]; then
+    [ -w /sys/module/ged/parameters/gx_game_mode ] && printf '1' > /sys/module/ged/parameters/gx_game_mode 2>/dev/null
+    [ -w /sys/kernel/fpsgo/fbt/boost_ta ] && printf '1' > /sys/kernel/fpsgo/fbt/boost_ta 2>/dev/null
+  else
+    [ -w /sys/module/ged/parameters/gx_game_mode ] && printf '0' > /sys/module/ged/parameters/gx_game_mode 2>/dev/null
+    [ -w /sys/kernel/fpsgo/fbt/boost_ta ] && printf '0' > /sys/kernel/fpsgo/fbt/boost_ta 2>/dev/null
+  fi
 }
 
 apply_tuning() {
@@ -161,6 +205,7 @@ apply_tuning() {
     fi
   done
 
+  cluster_idx=0
   for p in /sys/devices/system/cpu/cpufreq/policy*; do
     [ -d "$p" ] || continue
     cmin="$(cat "$p/cpuinfo_min_freq" 2>/dev/null)"
@@ -182,6 +227,19 @@ apply_tuning() {
     target_max="$(pick_freq "$avail" "$cmin" "$cmax" "$pct")"
     write_node "$p/scaling_min_freq" "$cmin"
     write_node "$p/scaling_max_freq" "$target_max"
+
+    # MediaTek PPM (Helio G99 / G100) sync agar tidak ditahan limit PPM
+    if [ -w /proc/ppm/policy/hard_userlimit_min_cpu_freq ]; then
+      printf '%s -1\n' "$cluster_idx" > /proc/ppm/policy/hard_userlimit_min_cpu_freq 2>/dev/null
+    fi
+    if [ -w /proc/ppm/policy/hard_userlimit_max_cpu_freq ]; then
+      if [ "$pct" -ge 100 ] 2>/dev/null; then
+        printf '%s -1\n' "$cluster_idx" > /proc/ppm/policy/hard_userlimit_max_cpu_freq 2>/dev/null
+      else
+        printf '%s %s\n' "$cluster_idx" "$target_max" > /proc/ppm/policy/hard_userlimit_max_cpu_freq 2>/dev/null
+      fi
+    fi
+    cluster_idx=$((cluster_idx + 1))
   done
 
   gpu_dir="$(find_gpu_devfreq)"
@@ -198,6 +256,12 @@ apply_tuning() {
       write_node "$gpu_dir/min_freq" "$g_min"
       write_node "$gpu_dir/max_freq" "$g_target"
     fi
+  fi
+
+  if [ "$gpu_pct" -ge 90 ] 2>/dev/null; then
+    apply_mtk_tuning 1
+  else
+    apply_mtk_tuning 0
   fi
 }
 
@@ -248,6 +312,18 @@ read_gpu_pct() {
     val="$(awk '{print int($1)}' /sys/kernel/ged/hal/gpu_utilization 2>/dev/null)"
     [ -n "$val" ] && printf '%s' "$val" && return 0
   fi
+  if [ -r /proc/mali/utilization ]; then
+    val="$(tr -dc '0-9 ' < /proc/mali/utilization 2>/dev/null | awk '{print int($1)}')"
+    [ -n "$val" ] && printf '%s' "$val" && return 0
+  fi
+  if [ -r /proc/gpufreqv2/gpufreq_status ]; then
+    cur_f="$(sed -n 's/.*cur_freq:\([0-9]*\).*/\1/p' /proc/gpufreqv2/gpufreq_status 2>/dev/null | head -n 1)"
+    max_f="$(sed -n 's/.*freq=\([0-9]*\).*/\1/p' /proc/gpufreqv2/gpufreq_opp_dump 2>/dev/null | head -n 1)"
+    if [ -n "$cur_f" ] && [ -n "$max_f" ] && [ "$max_f" -gt 0 ] 2>/dev/null; then
+      printf '%s' $((cur_f * 100 / max_f))
+      return 0
+    fi
+  fi
   if [ -r /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage ]; then
     val="$(tr -dc '0-9' < /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage 2>/dev/null)"
     [ -n "$val" ] && printf '%s' "$val" && return 0
@@ -282,6 +358,8 @@ read_temp_c() {
 
 read_fps() {
   for p in \
+    /sys/kernel/ged/hal/dfrc_fps \
+    /sys/class/drm/card0-DSI-1/measured_fps \
     /sys/class/drm/sde-crtc-0/measured_fps \
     /sys/class/graphics/fb0/measured_fps \
     /sys/devices/platform/13000000.mali/fps; do
@@ -297,11 +375,11 @@ read_fps() {
 }
 
 read_foreground_pkg() {
-  line="$(dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:' | head -n 1)"
+  line="$(dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:|ResumedActivity:' | head -n 1)"
   if [ -z "$line" ]; then
     line="$(dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 1)"
   fi
-  pkg="$(printf '%s' "$line" | sed -n 's/.* \([a-zA-Z0-9_.]*\)\/[^ ]*.*/\1/p')"
+  pkg="$(printf '%s' "$line" | sed -n 's/.*[ {]\([a-zA-Z0-9_]*\.[a-zA-Z0-9_.]*\)\/[^ }]*.*/\1/p')"
   printf '%s' "$pkg"
 }
 
@@ -335,21 +413,152 @@ apply_dnd() {
   fi
 }
 
+save_trip_once() {
+  path="$1"
+  val="$2"
+  grep -qF "$path|" "$STATE_DIR/saved_trips" 2>/dev/null && return 0
+  printf '%s|%s\n' "$path" "$val" >> "$STATE_DIR/saved_trips"
+}
+
+get_saved_trip() {
+  path="$1"
+  awk -F'|' -v p="$path" '$1==p {print $2; exit}' "$STATE_DIR/saved_trips" 2>/dev/null
+}
+
+apply_thermal_limit() {
+  limit_c="$(cat "$STATE_DIR/thermal_limit" 2>/dev/null)"
+  case "$limit_c" in
+    ''|*[!0-9]*) limit_c=75 ;;
+  esac
+  [ "$limit_c" -lt 55 ] && limit_c=55
+  [ "$limit_c" -gt 100 ] && limit_c=100
+  limit_mc=$((limit_c * 1000))
+
+  for z in /sys/class/thermal/thermal_zone*; do
+    [ -d "$z" ] || continue
+    crit_mc=0
+    for tp_type in "$z"/trip_point_*_type; do
+      [ -r "$tp_type" ] || continue
+      ttype="$(cat "$tp_type" 2>/dev/null | tr 'A-Z' 'a-z')"
+      case "$ttype" in
+        critical|hot)
+          tp_temp="${tp_type%_type}_temp"
+          cval="$(cat "$tp_temp" 2>/dev/null)"
+          case "$cval" in
+            ''|*[!0-9]*) ;;
+            *)
+              if [ "$crit_mc" -eq 0 ] || [ "$cval" -lt "$crit_mc" ] 2>/dev/null; then
+                crit_mc="$cval"
+              fi
+              ;;
+          esac
+          ;;
+      esac
+    done
+
+    safe_cap="$limit_mc"
+    if [ "$crit_mc" -gt 10000 ] 2>/dev/null; then
+      max_allowed=$((crit_mc - 5000))
+      [ "$safe_cap" -gt "$max_allowed" ] && safe_cap="$max_allowed"
+    fi
+
+    for tp_type in "$z"/trip_point_*_type; do
+      [ -r "$tp_type" ] || continue
+      ttype="$(cat "$tp_type" 2>/dev/null | tr 'A-Z' 'a-z')"
+      [ "$ttype" = "passive" ] || continue
+      tp_temp="${tp_type%_type}_temp"
+      [ -e "$tp_temp" ] || continue
+      cur_val="$(cat "$tp_temp" 2>/dev/null)"
+      case "$cur_val" in
+        ''|*[!0-9]*) continue ;;
+      esac
+      save_trip_once "$tp_temp" "$cur_val"
+      orig_val="$(get_saved_trip "$tp_temp")"
+      [ -z "$orig_val" ] && orig_val="$cur_val"
+      target_val="$safe_cap"
+      if [ "$orig_val" -gt "$target_val" ] 2>/dev/null; then
+        target_val="$orig_val"
+      fi
+      write_node "$tp_temp" "$target_val"
+    done
+  done
+
+  msm_node="/sys/module/msm_thermal/parameters/temp_threshold"
+  if [ -r "$msm_node" ]; then
+    msm_cur="$(cat "$msm_node" 2>/dev/null)"
+    case "$msm_cur" in
+      ''|*[!0-9]*) ;;
+      *)
+        [ ! -f "$STATE_DIR/saved_msm_thermal" ] && printf '%s' "$msm_cur" > "$STATE_DIR/saved_msm_thermal"
+        msm_orig="$(cat "$STATE_DIR/saved_msm_thermal" 2>/dev/null)"
+        msm_target="$limit_c"
+        [ -n "$msm_orig" ] && [ "$msm_orig" -gt "$msm_target" ] 2>/dev/null && msm_target="$msm_orig"
+        write_node "$msm_node" "$msm_target"
+        ;;
+    esac
+  fi
+
+  cmd thermalservice override-status 0 >/dev/null 2>&1
+  [ -w /sys/module/ged/parameters/gx_game_mode ] && printf '1' > /sys/module/ged/parameters/gx_game_mode 2>/dev/null
+  [ -w /sys/kernel/fpsgo/fbt/boost_ta ] && printf '1' > /sys/kernel/fpsgo/fbt/boost_ta 2>/dev/null
+  if [ "$(cat "$STATE_DIR/cooling" 2>/dev/null)" != "1" ]; then
+    cur_m="$(cat "$STATE_DIR/mode" 2>/dev/null)"
+    [ -n "$cur_m" ] && apply_mode "$cur_m" >/dev/null 2>&1
+  fi
+  [ -n "$THERMAL_ON_CMD" ] && sh -c "$THERMAL_ON_CMD" >/dev/null 2>&1
+}
+
+restore_thermal_limit() {
+  if [ -f "$STATE_DIR/saved_trips" ]; then
+    while IFS='|' read -r tp_path tp_orig; do
+      [ -n "$tp_path" ] && [ -n "$tp_orig" ] && write_node "$tp_path" "$tp_orig"
+    done < "$STATE_DIR/saved_trips"
+    rm -f "$STATE_DIR/saved_trips"
+  fi
+  if [ -f "$STATE_DIR/saved_msm_thermal" ]; then
+    msm_orig="$(cat "$STATE_DIR/saved_msm_thermal" 2>/dev/null)"
+    [ -n "$msm_orig" ] && write_node /sys/module/msm_thermal/parameters/temp_threshold "$msm_orig"
+    rm -f "$STATE_DIR/saved_msm_thermal"
+  fi
+  [ -w /sys/kernel/fpsgo/fbt/boost_ta ] && printf '0' > /sys/kernel/fpsgo/fbt/boost_ta 2>/dev/null
+  [ -w /sys/module/ged/parameters/gx_game_mode ] && printf '0' > /sys/module/ged/parameters/gx_game_mode 2>/dev/null
+  cmd thermalservice reset >/dev/null 2>&1
+  [ -n "$THERMAL_OFF_CMD" ] && sh -c "$THERMAL_OFF_CMD" >/dev/null 2>&1
+}
+
 set_adv() {
   key="$1"
   val="$2"
-  printf '%s' "$val" > "$STATE_DIR/adv_$key"
   case "$key" in
     thermal)
+      printf '%s' "$val" > "$STATE_DIR/adv_thermal"
       if [ "$val" = "1" ]; then
-        cmd thermalservice override-status 0 >/dev/null 2>&1
-        [ -n "$THERMAL_ON_CMD" ] && sh -c "$THERMAL_ON_CMD" >/dev/null 2>&1
+        apply_thermal_limit
       else
-        cmd thermalservice reset >/dev/null 2>&1
-        [ -n "$THERMAL_OFF_CMD" ] && sh -c "$THERMAL_OFF_CMD" >/dev/null 2>&1
+        restore_thermal_limit
+      fi
+      ;;
+    thermal_limit)
+      case "$val" in
+        ''|*[!0-9]*) val=75 ;;
+      esac
+      [ "$val" -lt 55 ] && val=55
+      [ "$val" -gt 100 ] && val=100
+      printf '%s' "$val" > "$STATE_DIR/thermal_limit"
+      if [ "$(cat "$STATE_DIR/adv_thermal" 2>/dev/null)" = "1" ]; then
+        apply_thermal_limit
+      fi
+      ;;
+    thermal_pause)
+      restore_thermal_limit
+      ;;
+    thermal_resume)
+      if [ "$(cat "$STATE_DIR/adv_thermal" 2>/dev/null)" = "1" ]; then
+        apply_thermal_limit
       fi
       ;;
     net)
+      printf '%s' "$val" > "$STATE_DIR/adv_$key"
       if [ "$val" = "1" ]; then
         cmd wifi force-low-latency-mode enabled >/dev/null 2>&1
         cmd wifi force-hi-perf-mode enabled >/dev/null 2>&1
@@ -359,10 +568,15 @@ set_adv() {
       fi
       ;;
     dnd)
+      printf '%s' "$val" > "$STATE_DIR/adv_$key"
       apply_dnd "$val"
       ;;
     gesture)
+      printf '%s' "$val" > "$STATE_DIR/adv_$key"
       apply_gesture_lock "$val"
+      ;;
+    *)
+      printf '%s' "$val" > "$STATE_DIR/adv_$key"
       ;;
   esac
   log_msg "set $key=$val"
@@ -453,21 +667,56 @@ case "$cmd_name" in
 
   float)
     pkg="$1"
+    comp="$2"
+    l="$3"
+    t="$4"
+    r="$5"
+    b="$6"
     [ -z "$pkg" ] && exit 1
+
+    prev_ff="$(settings get global enable_freeform_support 2>/dev/null)"
     settings put global enable_freeform_support 1 >/dev/null 2>&1
     settings put global force_resizable_activities 1 >/dev/null 2>&1
-    comp="$(cmd package resolve-activity --brief "$pkg" 2>/dev/null | tail -n 1)"
-    if [ -n "$comp" ]; then
-      am start --windowingMode 5 -f 0x10000000 -n "$comp" >/dev/null 2>&1 || am start -f 0x10000000 -n "$comp" >/dev/null 2>&1
-    else
-      monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+    settings put global enable_non_resizable_multi_window 1 >/dev/null 2>&1
+    [ "$prev_ff" != "1" ] && sleep 0.1
+
+    if [ -z "$comp" ] || [ "$comp" = "-" ]; then
+      comp="$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" 2>/dev/null | grep '/' | tail -n 1)"
     fi
+
+    launched=0
+    if [ -n "$comp" ]; then
+      if am start --windowingMode 5 --activityType 1 -f 0x18000000 -n "$comp" >/dev/null 2>&1; then
+        launched=1
+      elif am start --windowingMode 5 -f 0x10000000 -n "$comp" >/dev/null 2>&1; then
+        launched=1
+      fi
+    fi
+
+    if [ "$launched" -eq 0 ]; then
+      am start --windowingMode 5 --activityType 1 -f 0x18000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" >/dev/null 2>&1 \
+        || monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+    fi
+
+    if [ -n "$l" ] && [ -n "$t" ] && [ -n "$r" ] && [ -n "$b" ]; then
+      sleep 0.25
+      tid="$(am stack list 2>/dev/null | grep -F "$pkg/" | sed -n 's/.*taskId=\([0-9]*\).*/\1/p' | head -n 1)"
+      if [ -z "$tid" ]; then
+        tid="$(dumpsys activity tasks 2>/dev/null | grep -E "Task\{.*[: ]$pkg([ /}]|$)" | sed -n 's/.*#\([0-9]*\).*/\1/p' | head -n 1)"
+      fi
+      if [ -n "$tid" ]; then
+        am task resizeable "$tid" 2 >/dev/null 2>&1
+        am task resize "$tid" "$l" "$t" "$r" "$b" >/dev/null 2>&1
+      fi
+    fi
+    log_msg "freeform AOSP dipicu: $pkg"
+    echo "OK"
     ;;
 
   restore)
     apply_gesture_lock 0
     apply_dnd 0
-    cmd thermalservice reset >/dev/null 2>&1
+    restore_thermal_limit
     cmd wifi force-low-latency-mode disabled >/dev/null 2>&1
     cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1
     ;;

@@ -1,6 +1,7 @@
 package com.banana.booster.core
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 
 object Prefs {
@@ -55,9 +56,9 @@ object Prefs {
         sp(ctx).edit().putInt("radius", v.coerceIn(0, 28)).apply()
     }
 
-    fun getThermalLimit(ctx: Context): Int = sp(ctx).getInt("thermal_limit", 75).coerceIn(55, 95)
+    fun getThermalLimit(ctx: Context): Int = sp(ctx).getInt("thermal_limit", 75).coerceIn(55, 100)
     fun setThermalLimit(ctx: Context, v: Int) {
-        sp(ctx).edit().putInt("thermal_limit", v.coerceIn(55, 95)).apply()
+        sp(ctx).edit().putInt("thermal_limit", v.coerceIn(55, 100)).apply()
     }
 
     fun getAccent(ctx: Context): Int = sp(ctx).getInt("accent", 0xFFF4C832.toInt())
@@ -96,18 +97,71 @@ object Prefs {
         sp(ctx).edit().putStringSet("games", pkgs.toSet()).apply()
     }
 
+    private val preferredFloatPackages = listOf(
+        "com.whatsapp",
+        "org.telegram.messenger",
+        "com.discord",
+        "com.android.chrome",
+        "org.mozilla.firefox",
+        "com.google.android.keep",
+        "com.google.android.calculator",
+        "com.android.calculator2",
+        "com.google.android.youtube",
+        "com.android.deskclock",
+        "com.google.android.deskclock",
+        "com.android.settings"
+    )
+
+    private fun seedInstalledFloatApps(ctx: Context): List<String> {
+        return try {
+            val pm = ctx.packageManager
+            val picked = LinkedHashSet<String>()
+            for (pkg in preferredFloatPackages) {
+                if (pkg != ctx.packageName && pm.getLaunchIntentForPackage(pkg) != null) {
+                    picked.add(pkg)
+                    if (picked.size >= 4) break
+                }
+            }
+            if (picked.size < 4) {
+                val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                pm.queryIntentActivities(launcher, 0)
+                    .asSequence()
+                    .map { it.activityInfo.packageName }
+                    .filter { it != ctx.packageName }
+                    .distinct()
+                    .forEach { pkg ->
+                        if (picked.size < 4) picked.add(pkg)
+                    }
+            }
+            picked.toList()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     fun getFloatApps(ctx: Context): List<String> {
-        val raw = sp(ctx).getString("float_apps", "mini:notes,mini:calc") ?: "mini:notes,mini:calc"
-        return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val prefs = sp(ctx)
+        if (!prefs.contains("float_apps")) {
+            val seeded = seedInstalledFloatApps(ctx)
+            setFloatApps(ctx, seeded)
+            return seeded
+        }
+        val raw = prefs.getString("float_apps", "") ?: ""
+        val rawTokens = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val filtered = rawTokens.filter { !it.startsWith("mini:") }
+        if (rawTokens.isNotEmpty() && filtered.isEmpty()) {
+            val seeded = seedInstalledFloatApps(ctx)
+            setFloatApps(ctx, seeded)
+            return seeded
+        }
+        if (filtered.size != rawTokens.size) {
+            setFloatApps(ctx, filtered)
+        }
+        return filtered
     }
 
     fun setFloatApps(ctx: Context, apps: List<String>) {
-        sp(ctx).edit().putString("float_apps", apps.joinToString(",")).apply()
-    }
-
-    fun getNotes(ctx: Context): String = sp(ctx).getString("notes", "") ?: ""
-    fun setNotes(ctx: Context, text: String) {
-        sp(ctx).edit().putString("notes", text).apply()
+        sp(ctx).edit().putString("float_apps", apps.filter { !it.startsWith("mini:") }.joinToString(",")).apply()
     }
 
     fun getCoolingUntil(ctx: Context): Long = sp(ctx).getLong("cooling_until", 0L)

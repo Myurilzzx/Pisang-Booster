@@ -228,7 +228,7 @@ export function SettingsControls({
         'Batas Panas',
         `${cfg.thermalLimit}°C`,
         () => onPatch({ thermalLimit: Math.max(55, cfg.thermalLimit - 5) }),
-        () => onPatch({ thermalLimit: Math.min(95, cfg.thermalLimit + 5) })
+        () => onPatch({ thermalLimit: Math.min(100, cfg.thermalLimit + 5) })
       )}
 
       <div style={rowStyle}>

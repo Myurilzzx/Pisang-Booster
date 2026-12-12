@@ -270,15 +270,11 @@ class MainActivity : Activity() {
     }
 
     private fun openFloatAppsDialog() {
-        val builtIn = listOf(
-            PickerEntry("mini:notes", "Catatan (Melayang)", "Catatan cepat di atas game", null, "notes"),
-            PickerEntry("mini:calc", "Kalkulator (Melayang)", "Kalkulator ringan di atas game", null, "calc")
-        )
         showAppPickerDialog(
             title = "App Mengambang",
-            entries = builtIn + loadInstalledLauncherApps(),
+            entries = loadInstalledLauncherApps(),
             initialSelected = Prefs.getFloatApps(this),
-            multiNote = "Aplikasi yang muncul di tab Aplikasi sidebar"
+            multiNote = "App yang dipilih dibuka memakai floating window bawaan ROM AOSP"
         ) { chosen ->
             Prefs.setFloatApps(this, chosen)
             notifyPrefsChanged()
@@ -670,8 +666,105 @@ class MainActivity : Activity() {
                 Root.bbctl("clearram")
                 Toast.makeText(this, "RAM dibersihkan", Toast.LENGTH_SHORT).show()
             },
-            lpMatchWrap(bottom = 12)
+            lpMatchWrap(bottom = 8)
         )
+
+        // Thermal+ (limit thermal anti frame drop)
+        val thermalOn = Prefs.isAdvEnabled(this, "thermal", true)
+        val thermalLimit = Prefs.getThermalLimit(this)
+        val thermalCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(if (thermalOn) pillAltColor else cardColor, 18, if (thermalOn) acc else cardBorderColor, if (thermalOn) 2 else 1)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            setOnClickListener {
+                val next = !thermalOn
+                Prefs.setAdvEnabled(this@MainActivity, "thermal", next)
+                Root.bbctl("set thermal_limit ${Prefs.getThermalLimit(this@MainActivity)}")
+                Root.bbctl("set thermal ${if (next) 1 else 0}")
+                notifyPrefsChanged()
+                render()
+            }
+        }
+        val thermalTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        thermalTop.addView(ModeIconView(this, "turbo", if (thermalOn) textColor else subColor), LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+            rightMargin = dp(10)
+        })
+        thermalTop.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(context).apply {
+                text = "Thermal+"
+                textSize = 14f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+            })
+            addView(TextView(context).apply {
+                text = if (thermalOn) "Aktif · Limit ${thermalLimit}°C cegah frame drop" else "Naikkan batas throttling suhu prosesor"
+                textSize = 11.5f
+                setTextColor(subColor)
+            })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        thermalTop.addView(TextView(this).apply {
+            text = if (thermalOn) "AKTIF" else "MATI"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(if (thermalOn) textColor else subColor)
+            background = rounded(if (thermalOn) acc else chipColor, 10)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+        })
+        thermalCard.addView(thermalTop)
+
+        val limitBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(9), 0, 0)
+        }
+        limitBar.addView(TextView(this).apply {
+            text = "Limit Thermal+"
+            textSize = 12.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(subColor)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        fun applyThermalLimitChange(nextVal: Int) {
+            val clamped = nextVal.coerceIn(55, 100)
+            Prefs.setThermalLimit(this@MainActivity, clamped)
+            Prefs.setAdvEnabled(this@MainActivity, "thermal", true)
+            Root.bbctl("set thermal_limit $clamped")
+            Root.bbctl("set thermal 1")
+            notifyPrefsChanged()
+            render()
+        }
+
+        limitBar.addView(TextView(this).apply {
+            text = "−"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+            background = rounded(chipColor, 10)
+            setOnClickListener { applyThermalLimitChange(thermalLimit - 5) }
+        }, LinearLayout.LayoutParams(dp(34), dp(30)))
+        limitBar.addView(TextView(this).apply {
+            text = "${thermalLimit}°C"
+            textSize = 13.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.WRAP_CONTENT))
+        limitBar.addView(TextView(this).apply {
+            text = "+"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+            background = rounded(acc, 10)
+            setOnClickListener { applyThermalLimitChange(thermalLimit + 5) }
+        }, LinearLayout.LayoutParams(dp(34), dp(30)))
+        thermalCard.addView(limitBar)
+        rootLayout.addView(thermalCard, lpMatchWrap(bottom = 12))
 
         // Menu entries
         rootLayout.addView(
@@ -694,7 +787,7 @@ class MainActivity : Activity() {
                 iconId = "apps",
                 iconColor = subColor,
                 title = "App Mengambang (${Prefs.getFloatApps(this).size})",
-                desc = "Pilih app untuk dibuka lewat tab Aplikasi",
+                desc = "Buka app lewat floating window bawaan ROM AOSP",
                 bg = cardColor,
                 strokeColor = cardBorderColor,
                 strokeDp = 1,
@@ -822,10 +915,14 @@ class MainActivity : Activity() {
 
         rootLayout.addView(
             stepperRow("Batas Panas", "${Prefs.getThermalLimit(this)}°C", {
-                Prefs.setThermalLimit(this, Prefs.getThermalLimit(this) - 5)
+                val next = (Prefs.getThermalLimit(this) - 5).coerceIn(55, 100)
+                Prefs.setThermalLimit(this, next)
+                Root.bbctl("set thermal_limit $next")
                 notifyPrefsChanged(); render()
             }, {
-                Prefs.setThermalLimit(this, Prefs.getThermalLimit(this) + 5)
+                val next = (Prefs.getThermalLimit(this) + 5).coerceIn(55, 100)
+                Prefs.setThermalLimit(this, next)
+                Root.bbctl("set thermal_limit $next")
                 notifyPrefsChanged(); render()
             }),
             lpMatchWrap(bottom = 8)

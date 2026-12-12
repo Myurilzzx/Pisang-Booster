@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ADV_ROWS, APP_POOL, PALETTE, PROFILES, TRACKS } from '../constants';
 import type { AdvKey, ModeId, SidebarConfig, TabId, TelemetryState } from '../types';
 import {
@@ -95,11 +95,41 @@ export function SidebarOverlay({
   onResetCfg,
 }: SidebarOverlayProps) {
   const [dragTop, setDragTop] = useState<number | null>(null);
+  const [handleMinimized, setHandleMinimized] = useState(false);
+  const minimizeTimerRef = useRef<number | null>(null);
   const dragRef = useRef<{
+    startX: number;
     startY: number;
     origTop: number;
-    moved: boolean;
+    movedY: boolean;
+    swipedOpen: boolean;
   } | null>(null);
+
+  const clearMinimizeTimer = () => {
+    if (minimizeTimerRef.current !== null) {
+      window.clearTimeout(minimizeTimerRef.current);
+      minimizeTimerRef.current = null;
+    }
+  };
+
+  const scheduleMinimize = (delayMs = 3200) => {
+    clearMinimizeTimer();
+    setHandleMinimized(false);
+    minimizeTimerRef.current = window.setTimeout(() => {
+      setHandleMinimized(true);
+      minimizeTimerRef.current = null;
+    }, delayMs);
+  };
+
+  useEffect(() => {
+    if (!serviceEnabled || !visible || panelOpen) {
+      clearMinimizeTimer();
+      setHandleMinimized(false);
+      return;
+    }
+    scheduleMinimize(3200);
+    return () => clearMinimizeTimer();
+  }, [panelOpen, serviceEnabled, visible, cfg.side, inGame]);
 
   if (!serviceEnabled || !visible) return null;
 
@@ -187,38 +217,53 @@ export function SidebarOverlay({
   const onHandlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
+      startX: e.clientX,
       startY: e.clientY,
       origTop: closedTop,
-      moved: false,
+      movedY: false,
+      swipedOpen: false,
     };
   };
 
   const onHandlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!dragRef.current) return;
+    if (!dragRef.current || dragRef.current.swipedOpen) return;
+    const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
-    if (Math.abs(dy) > 5) {
-      dragRef.current.moved = true;
+    const inward = isLeft ? dx > 10 : dx < -10;
+    if (!dragRef.current.movedY && inward && Math.abs(dx) > Math.abs(dy)) {
+      dragRef.current.swipedOpen = true;
+      clearMinimizeTimer();
+      onTogglePanel();
+      return;
     }
-    if (dragRef.current.moved) {
+    if (Math.abs(dy) > 5) {
+      if (!dragRef.current.movedY) {
+        dragRef.current.movedY = true;
+        clearMinimizeTimer();
+        setHandleMinimized(false);
+      }
       setDragTop(clampClosedTop(Math.round(dragRef.current.origTop + dy)));
     }
   };
 
   const onHandlePointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (!dragRef.current) return;
-    const { moved, origTop } = dragRef.current;
-    const finalTop = moved
-      ? clampClosedTop(Math.round(origTop + (e.clientY - dragRef.current.startY)))
+    const { movedY, swipedOpen, origTop, startY } = dragRef.current;
+    const finalTop = movedY
+      ? clampClosedTop(Math.round(origTop + (e.clientY - startY)))
       : origTop;
     dragRef.current = null;
     setDragTop(null);
-    if (moved) {
+    if (swipedOpen) return;
+    if (movedY) {
       const ratio =
         maxClosedTop > minClosedTop
           ? (finalTop - minClosedTop) / (maxClosedTop - minClosedTop)
           : 0;
       onPatchCfg({ handleYRatio: Math.max(0, Math.min(1, ratio)) });
+      scheduleMinimize(3200);
     } else {
+      clearMinimizeTimer();
       onTogglePanel();
     }
   };
@@ -226,6 +271,7 @@ export function SidebarOverlay({
   const onHandlePointerCancel = () => {
     dragRef.current = null;
     setDragTop(null);
+    scheduleMinimize(3200);
   };
 
   const slideOffset = isLeft ? -18 : 18;
@@ -979,105 +1025,196 @@ export function SidebarOverlay({
                     {ADV_ROWS.map((r) => {
                       const on = adv[r.key];
                       const showPillPreview = r.key === 'pill' && on;
-                      const descText =
-                        r.key === 'thermal' && on
-                          ? `Batas ${cfg.thermalLimit}°C, performa tahan`
-                          : r.desc;
+                      const isThermal = r.key === 'thermal';
+                      const descText = isThermal
+                        ? on
+                          ? `Limit ${cfg.thermalLimit}°C · Cegah frame drop`
+                          : 'Naikkan limit throttling suhu'
+                        : r.desc;
+
+                      const stepThermalLimit = (delta: number) => {
+                        const next = Math.max(55, Math.min(100, cfg.thermalLimit + delta));
+                        onPatchCfg({ thermalLimit: next });
+                        if (!on) onToggleAdv('thermal');
+                      };
+
                       return (
-                        <button
+                        <div
                           key={r.key}
-                          type="button"
-                          role="switch"
-                          aria-checked={on}
-                          onClick={() => onToggleAdv(r.key)}
                           style={{
                             flex: 'none',
                             width: '100%',
-                            height: 45,
-                            border: 0,
                             borderRadius: 11,
                             background: PALETTE.CARD,
                             color: PALETTE.TEXT,
-                            padding: '0 8px',
+                            padding: isThermal ? '6px 8px' : '0 8px',
+                            height: isThermal ? 68 : 45,
                             display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 6,
-                            textAlign: 'left',
-                            cursor: 'pointer',
+                            flexDirection: 'column',
+                            justifyContent: 'center',
+                            gap: isThermal ? 4 : 0,
                             boxShadow: PALETTE.SHADOW,
                           }}
                         >
-                          <span
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={on}
+                            onClick={() => onToggleAdv(r.key)}
                             style={{
-                              minWidth: 0,
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 1.5,
-                            }}
-                          >
-                            <span style={{ fontSize: 10.5, fontWeight: 700, lineHeight: '12px' }}>
-                              {r.title}
-                            </span>
-                            {showPillPreview ? (
-                              <span
-                                className="bb-num"
-                                style={{
-                                  display: 'inline-flex',
-                                  alignSelf: 'flex-start',
-                                  gap: 5,
-                                  background: PALETTE.TEXT,
-                                  borderRadius: 999,
-                                  padding: '1px 6px',
-                                  fontSize: 8.5,
-                                  fontWeight: 700,
-                                }}
-                              >
-                                <span style={{ color: acc }}>{fps} FPS</span>
-                                <span style={{ color: '#F0A04B' }}>{temp}°C</span>
-                              </span>
-                            ) : (
-                              <span
-                                style={{
-                                  fontSize: 8.5,
-                                  lineHeight: '10.5px',
-                                  color: PALETTE.SUB,
-                                  display: '-webkit-box',
-                                  WebkitLineClamp: 2,
-                                  WebkitBoxOrient: 'vertical',
-                                  overflow: 'hidden',
-                                }}
-                              >
-                                {descText}
-                              </span>
-                            )}
-                          </span>
-                          <span
-                            style={{
-                              flex: 'none',
-                              width: 30,
-                              height: 18,
-                              borderRadius: 12,
-                              background: on ? acc : PALETTE.BORDER,
-                              padding: 3,
+                              width: '100%',
+                              border: 0,
+                              background: 'transparent',
+                              color: PALETTE.TEXT,
+                              padding: 0,
                               display: 'flex',
                               alignItems: 'center',
-                              transition: 'background-color 180ms ease',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                              textAlign: 'left',
+                              cursor: 'pointer',
                             }}
                           >
                             <span
                               style={{
-                                width: 12,
-                                height: 12,
-                                borderRadius: 8,
-                                background: '#FFFFFF',
-                                boxShadow: '0 1px 3px rgba(60,40,10,.3)',
-                                transform: `translateX(${on ? 12 : 0}px)`,
-                                transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                                minWidth: 0,
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 1.5,
                               }}
-                            />
-                          </span>
-                        </button>
+                            >
+                              <span style={{ fontSize: 10.5, fontWeight: 700, lineHeight: '12px' }}>
+                                {r.title}
+                              </span>
+                              {showPillPreview ? (
+                                <span
+                                  className="bb-num"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignSelf: 'flex-start',
+                                    gap: 5,
+                                    background: PALETTE.TEXT,
+                                    borderRadius: 999,
+                                    padding: '1px 6px',
+                                    fontSize: 8.5,
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  <span style={{ color: acc }}>{fps} FPS</span>
+                                  <span style={{ color: '#F0A04B' }}>{temp}°C</span>
+                                </span>
+                              ) : (
+                                <span
+                                  style={{
+                                    fontSize: 8.5,
+                                    lineHeight: '10.5px',
+                                    color: PALETTE.SUB,
+                                    display: '-webkit-box',
+                                    WebkitLineClamp: 2,
+                                    WebkitBoxOrient: 'vertical',
+                                    overflow: 'hidden',
+                                  }}
+                                >
+                                  {descText}
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              style={{
+                                flex: 'none',
+                                width: 30,
+                                height: 18,
+                                borderRadius: 12,
+                                background: on ? acc : PALETTE.BORDER,
+                                padding: 3,
+                                display: 'flex',
+                                alignItems: 'center',
+                                transition: 'background-color 180ms ease',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  width: 12,
+                                  height: 12,
+                                  borderRadius: 8,
+                                  background: '#FFFFFF',
+                                  boxShadow: '0 1px 3px rgba(60,40,10,.3)',
+                                  transform: `translateX(${on ? 12 : 0}px)`,
+                                  transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                                }}
+                              />
+                            </span>
+                          </button>
+
+                          {isThermal && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 6,
+                              }}
+                            >
+                              <span style={{ fontSize: 8.8, fontWeight: 700, color: PALETTE.SUB }}>
+                                Limit Thermal+
+                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                <button
+                                  type="button"
+                                  onClick={() => stepThermalLimit(-5)}
+                                  aria-label="Kurangi limit Thermal+"
+                                  style={{
+                                    width: 20,
+                                    height: 18,
+                                    border: 0,
+                                    borderRadius: 6,
+                                    background: PALETTE.CHIP,
+                                    color: PALETTE.TEXT,
+                                    fontWeight: 700,
+                                    fontSize: 11,
+                                    lineHeight: '18px',
+                                    padding: 0,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  −
+                                </button>
+                                <span
+                                  className="bb-num"
+                                  style={{
+                                    minWidth: 32,
+                                    textAlign: 'center',
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                    color: on ? PALETTE.TEXT : PALETTE.SUB,
+                                  }}
+                                >
+                                  {cfg.thermalLimit}°C
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => stepThermalLimit(5)}
+                                  aria-label="Tambah limit Thermal+"
+                                  style={{
+                                    width: 20,
+                                    height: 18,
+                                    border: 0,
+                                    borderRadius: 6,
+                                    background: acc,
+                                    color: PALETTE.TEXT,
+                                    fontWeight: 700,
+                                    fontSize: 11,
+                                    lineHeight: '18px',
+                                    padding: 0,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -1388,30 +1525,74 @@ export function SidebarOverlay({
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
+              clearMinimizeTimer();
               onTogglePanel();
             }
           }}
-          aria-label="Buka panel Banana Booster (geser atas-bawah untuk atur posisi)"
-          title="Ketuk untuk buka · Geser atas/bawah"
+          aria-label="Buka panel Banana Booster (ketuk atau geser ke dalam)"
+          title="Ketuk atau geser ke dalam · Geser atas/bawah"
           style={{
+            position: 'relative',
             width: 22,
-            height: 40,
+            height: 44,
             border: 0,
-            borderRadius: isLeft ? '0 9px 9px 0' : '9px 0 0 9px',
-            background: `rgba(255, 255, 255, ${dragTop !== null ? 0.88 : handleOpacity})`,
-            backdropFilter: 'blur(6px)',
-            color: PALETTE.TEXT,
+            background: 'transparent',
             cursor: dragTop !== null ? 'grabbing' : 'grab',
             touchAction: 'none',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: isLeft ? '0 2px 0 0' : '0 0 0 2px',
-            boxShadow: '0 3px 10px rgba(0,0,0,0.22)',
-            transition: dragTop !== null ? 'none' : 'background-color 150ms ease',
+            padding: 0,
+            overflow: 'hidden',
           }}
         >
-          <BananaLogo size={15} />
+          {/* Minimized slim edge line (like native phone Smart Sidebar) */}
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              [isLeft ? 'left' : 'right']: 0,
+              top: 2,
+              width: 5,
+              height: 40,
+              borderRadius: isLeft ? '0 999px 999px 0' : '999px 0 0 999px',
+              background: 'rgba(255, 248, 225, 0.72)',
+              border: `1px solid ${acc}`,
+              borderLeftWidth: isLeft ? 0 : 1,
+              borderRightWidth: isLeft ? 1 : 0,
+              backdropFilter: 'blur(4px)',
+              boxShadow: '0 2px 6px rgba(0,0,0,0.22)',
+              opacity: handleMinimized && dragTop === null ? 0.92 : 0,
+              transition: 'opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+              pointerEvents: 'none',
+            }}
+          />
+          {/* Full cream handle pill (visible ~3.2s right after closing or dragging) */}
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: '2px 0',
+              borderRadius: isLeft ? '0 9px 9px 0' : '9px 0 0 9px',
+              background: `rgba(255, 255, 255, ${dragTop !== null ? 0.88 : handleOpacity})`,
+              backdropFilter: 'blur(6px)',
+              color: PALETTE.TEXT,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: isLeft ? '0 2px 0 0' : '0 0 0 2px',
+              boxShadow: '0 3px 10px rgba(0,0,0,0.22)',
+              opacity: handleMinimized && dragTop === null ? 0 : 1,
+              transform:
+                handleMinimized && dragTop === null
+                  ? `translateX(${isLeft ? -24 : 24}px)`
+                  : 'translateX(0px)',
+              transition:
+                dragTop !== null
+                  ? 'none'
+                  : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, background-color 150ms ease',
+              pointerEvents: 'none',
+            }}
+          >
+            <BananaLogo size={15} />
+          </span>
         </button>
         {showPill && (
           <span
@@ -1426,6 +1607,11 @@ export function SidebarOverlay({
               fontSize: 11,
               fontWeight: 700,
               pointerEvents: 'none',
+              transform:
+                handleMinimized && dragTop === null
+                  ? `translateX(${isLeft ? -14 : 14}px)`
+                  : 'translateX(0px)',
+              transition: 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
           >
             <span style={{ color: acc }}>{fps} FPS</span>
